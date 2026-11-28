@@ -1108,10 +1108,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     // instead of covering it (retail 11" capture: skin art out to
                     // r - 3 pt, then a skin-coloured rim out to r). Party cells inset
                     // 6 pt so the 5 pt orange ring and 1 pt yellow seam stay visible.
-                    let skinInset: CGFloat = showPartyBorder ? 6.0 : 3.0
-                    let skinRadius: CGFloat = max(0.001, baseRadius * ptZoom)
-                    let skinBaseScale: CGFloat = 1.0 - skinInset / skinRadius
-                    let vertexScale: Float = Float(max(0.5, skinBaseScale) * spawn)
+                    let skinInset: Float = showPartyBorder ? 6.0 : 3.0
+                    let skinRadius: Float = max(0.001, baseRadius * ptZoom)
+                    let skinBaseScale: Float = 1.0 - skinInset / skinRadius
+                    let vertexScale: Float = max(0.5, skinBaseScale) * spawn
                     let rFallback = max(1.5, baseRadius * zoomPx)
                     drawTexturedFan(enc: enc, texture: skinTex, cx: sx, cy: sy,
                                     verts: c.deformedVertices, zoomPx: zoomPx,
