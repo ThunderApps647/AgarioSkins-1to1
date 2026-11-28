@@ -6,8 +6,8 @@ import CoreGraphics
 struct AgarJoystickInput {
     /// Default outer radius (`0.5 * 82 - 0.25 * 42.5 = 30.375` design pt, scaled by `uiScale` at runtime).
     var maxRadius: CGFloat = 30.375
-    /// Center deadzone factor for smooth analog throw (inward to full outer speed).
-    var minRadiusFactor: CGFloat = 0.15
+    /// Center deadzone factor (`minDPadRadiusFactor = 0.6`).
+    var minRadiusFactor: CGFloat = 0.6
     var minRadius: CGFloat { maxRadius * minRadiusFactor }
     /// Fixed-DPad mode detection factor (`maxDPadDetectionRadiusFactor = 1.7`).
     var maxDetectionFactor: CGFloat = 1.7

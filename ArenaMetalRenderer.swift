@@ -1066,8 +1066,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         let borderSIMD = SIMD4<Float>(rgba(c.borderColor).x, rgba(c.borderColor).y, rgba(c.borderColor).z, fillSIMD.w)
                         let bodyBandSIMD = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, 0x83 / 255.0)
                         let drawBodyBand = skinTex == nil
-                        // Skinned cells skip bodyBand (r+5), so use 5pt borderOff directly to match 5pt visible rim
-                        let cellBorderOff = skinTex == nil ? borderOff : (5.0 / max(0.01, ptZoom))
+                        // Skinned cells: drawSoftBodyCellWithVertices paints the skin on the
+                        // full soft-body polygon and the skin art carries its own dark rim.
+                        // The extra (r+10)/(r+5) outline rings are only for untextured
+                        // bodies, so a skinned cell must not grow a second halo (retail
+                        // capture shows the skin edge itself as the outer border).
+                        let cellBorderOff = skinTex == nil ? borderOff : 0
                         if c.deformedVertices.count >= 8 {
                             appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,

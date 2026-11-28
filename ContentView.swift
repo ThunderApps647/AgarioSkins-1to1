@@ -477,7 +477,7 @@ func gridRange(_ a: Int, _ b: Int) -> ClosedRange<Int> {
 }
 
 private let teammateOuterBorderColor = Color(hex: 0xFFC300)
-private let teammateInnerBorderColor = Color(hex: 0xF7F831)
+private let teammateInnerBorderColor = Color(hex: 0xF9F92F)
 
 /// Party codes are exactly 6 characters, A-Z / 0-9. Returns "" for anything else.
 /// Shared by the party menu, the online hello and the server (same rule there).
@@ -3693,10 +3693,10 @@ struct GameWorldView: View {
         return dx * dx + dy * dy
     }
     
-    /// Party arrow: whenever every cell of the recruited teammate is off screen, an arrow
-    /// hugs the screen edge (fixed margin), always pointing at the teammate's weighted
-    /// centre, circling the border as they move - with their name right underneath in
-    /// white text with a grey stroke.
+    /// Party arrow: whenever every cell of the recruited teammate is off screen, retail's
+    /// FriendTrackerWidget triangle rides an ellipse near the screen edge, pointing at the
+    /// teammate's weighted centre, with the name right underneath in white with a grey
+    /// stroke.
     private func drawPartyArrow(context: GraphicsContext, size: CGSize, zoom: CGFloat,
                                 cameraOffsetX: CGFloat, cameraOffsetY: CGFloat,
                                 teammateID: UUID) {
@@ -3727,36 +3727,44 @@ struct GameWorldView: View {
         let dy = (weightedY / totalMass) * zoom + cameraOffsetY - centre.y
         guard dx != 0 || dy != 0 else { return }
         
-        // Slide from the screen centre along the teammate direction until the inset
-        // (margin) rectangle's border is hit - that traces the arrow around the edge.
-        let margin: CGFloat = 84
-        let inset = screenBounds.insetBy(dx: margin, dy: margin)
-        var travel = CGFloat.greatestFiniteMagnitude
-        if dx > 0 { travel = min(travel, (inset.maxX - centre.x) / dx) }
-        if dx < 0 { travel = min(travel, (inset.minX - centre.x) / dx) }
-        if dy > 0 { travel = min(travel, (inset.maxY - centre.y) / dy) }
-        if dy < 0 { travel = min(travel, (inset.minY - centre.y) / dy) }
-        guard travel.isFinite else { return }
-        let arrowPos = CGPoint(x: centre.x + dx * travel, y: centre.y + dy * travel)
-        
-        let arrowSize: CGFloat = 67
-        // The asset's natural orientation points straight up; one rotated layer spins
-        // both the arrow AND its name label so the text stays pinned to the arrow's
-        // flat bottom edge no matter which way it points.
+        // Retail tracks a friend with FriendTrackerWidget (FriendTracker.ccbi,
+        // 0x10027ec24 startTracker / 0x10027f6cc setPositionOnEllipseWithAngle:).
+        // The arrow rides an ellipse inset 10% of each axis whose centre sits 10%
+        // above the screen middle, so it hugs the edge without covering the HUD.
+        let ellipseCentre = CGPoint(x: size.width * 0.5, y: size.height * 0.4)
+        let radiusX = size.width * 0.4
+        let radiusY = size.height * 0.4
+        let dirAngle = atan2(Double(dy), Double(dx))
+        let arrowPos = CGPoint(x: ellipseCentre.x + radiusX * CGFloat(cos(dirAngle)),
+                               y: ellipseCentre.y + radiusY * CGFloat(sin(dirAngle)))
+        // CCB frame is 127x98 px @2x -> 63.5x49 pt; _defaultArrow is rotated 270 in
+        // the CCBI so the up-pointing art points left at rotation 0 (the CCB uses a
+        // counter-clockwise angle, Cocos a clockwise one). Drawing the pristine
+        // up-pointing frame and adding +90 degrees lands on the same heading.
+        let arrowW: CGFloat = 63.5
+        let arrowH: CGFloat = 49.0
+        let arrowAsset = darkModeGrid
+            ? "GeneratedAssets/spritesheets/Bundle/All/ingameUI/friend_tracker_arrow.png"
+            : "GeneratedAssets/spritesheets/Bundle/All/ingameUI/friend_tracker_arrow_darkmode.png"
+        let arrowKey = darkModeGrid ? "img:friend-tracker-light" : "img:friend-tracker-dark"
         var rotated = context
         rotated.translateBy(x: arrowPos.x, y: arrowPos.y)
-        rotated.rotate(by: Angle(radians: Double(atan2(dy, dx)) + Double.pi / 2))
+        rotated.rotate(by: Angle(radians: dirAngle + Double.pi / 2))
         
-        if let arrow = resolver.resolve("img:party-arrow-light", context: context,
-                                        make: { Image("party-arrow-light").resizable() }) {
-            rotated.draw(arrow, in: CGRect(x: -arrowSize / 2, y: -arrowSize / 2,
-                                           width: arrowSize, height: arrowSize))
+        if let arrow = resolver.resolve(arrowKey, context: context, make: {
+            guard let img = CCBIAtlasStore.shared.sprite(for: arrowAsset)?.image else {
+                return Image("party-arrow-light")
+            }
+            return Image(uiImage: img)
+        }) {
+            rotated.draw(arrow, in: CGRect(x: -arrowW / 2, y: -arrowH / 2,
+                                           width: arrowW, height: arrowH))
         }
         
         if !name.isEmpty,
            let sprite = TextSpriteCache.shared.partyNameSprite(name),
            let resolved = resolver.resolve("ptxt:" + name, context: context, make: { sprite.image }) {
-            let labelFontSize: CGFloat = 18
+            let labelFontSize: CGFloat = 16
             let scale = labelFontSize / TextSpriteCache.shared.referenceFontSize
             let w = sprite.size.width * scale
             let h = sprite.size.height * scale
@@ -3764,7 +3772,7 @@ struct GameWorldView: View {
             // frame so it tracks the base exactly. When the arrow points downward the
             // rotation would render the words upside down, so the label spins an extra
             // half turn around its own centre - same spot, readable either way.
-            let labelCentreY = arrowSize / 2 + 3.6 + h * 0.288
+            let labelCentreY = arrowH / 2 + 2.6 + h * 0.288
             var label = rotated
             label.translateBy(x: 0, y: labelCentreY)
             if dy > 0 {
@@ -4892,6 +4900,7 @@ struct ContentView: View {
                         showGrid: showGrid,
                         showSkins: showSkins,
                         teammateOwnerID: playerTeammateOwnerID,
+                        localPlayerInParty: playerTeammateOwnerID != nil,
                         dualSkinSwapShowingSince: dualSkinSwapPhase == .showing ? dualSkinSwapStartedAt : nil,
                         ownerLevels: renderedOwnerLevels,
                         consumeAnimations: consumeAnimations,
@@ -4933,26 +4942,36 @@ struct ContentView: View {
                                     joystickBasePosition = value.startLocation
                                     joystickIsDragging = true
                                 }
-                                // `ControlsWidget::followJoystickToPoint:factor:` (`0x1000ec4a8`): base follows once touch exceeds maxRadius.
+                                // `ControlsWidget::createJoystick` (`0x1000eb958`) feeds
+                                // `JoystickInput` maxRadius = getBackgroundRadius() (0.5 * the
+                                // 82pt Controls bg) and minRadius = 0.6 * that.  The knob art
+                                // only travels 0.5*bg - 0.25*knob (50.95pt on iPad), so the
+                                // visual offset must be generated from the normalised axis,
+                                // not from the raw touch distance.
                                 let s = OriginalGameplay.uiScale(for: geometry.size)
-                                let maxDistance = OriginalGameplay.joystickMetrics(for: geometry.size, uiScale: s).maxRadius
+                                let metrics = OriginalGameplay.joystickMetrics(for: geometry.size, uiScale: s)
+                                let bgRadius = metrics.bgSide * 0.5
+                                let minRadius = bgRadius * 0.6
+                                // `JoystickInput::totalRadius` (`0x10028dcac`) = max + min.
                                 var basePos = joystickBasePosition ?? value.startLocation
                                 basePos = AgarJoystickInput.followJoystick(
                                     currentCenter: basePos,
                                     touchPoint: value.location,
-                                    totalRadius: maxDistance
+                                    totalRadius: bgRadius + minRadius
                                 )
                                 joystickBasePosition = basePos
                                 let dx = value.location.x - basePos.x
                                 let dy = value.location.y - basePos.y
-                                let clampedDist = sqrt(dx * dx + dy * dy)
-                                if clampedDist > maxDistance && clampedDist > 0.001 {
-                                    let ratio = maxDistance / clampedDist
-                                    joystickOffset = CGSize(width: dx * ratio, height: dy * ratio)
-                                } else {
-                                    joystickOffset = CGSize(width: dx, height: dy)
-                                }
-                                agarJoystick.updateTouch(offset: joystickOffset, maxRadius: maxDistance)
+                                agarJoystick.updateTouch(
+                                    offset: CGSize(width: dx, height: dy),
+                                    maxRadius: bgRadius
+                                )
+                                // `JoystickView::customDraw` renders the pre-baked stick at
+                                // its lerped position = axis * knob travel radius.
+                                joystickOffset = CGSize(
+                                    width: agarJoystick.axis.width * metrics.maxRadius,
+                                    height: agarJoystick.axis.height * metrics.maxRadius
+                                )
                                 lastJoystickDirection = agarJoystick.lastNonZeroDirection
                                 trackRecruitmentCircle(offset: joystickOffset, now: CACurrentMediaTime())
                                 trackForcedFeedCircle(offset: joystickOffset, now: CACurrentMediaTime())
@@ -12321,15 +12340,18 @@ struct ActionButtonsHUD: View, Equatable {
             let macroCenterY = shootCenterY - buttonSide * 1.10
             let splitHitOverlay = AnyView(
                 ZStack {
+                    // Keep this circle mounted at all times. Inserting/removing it
+                    // when the press state flips changes the structural identity of
+                    // the UIKit press surface below, which tears down the UIView
+                    // while the finger is still down and swallows the touch-up.
                     Circle()
-                        .fill(Color.white.opacity(splitPressed ? 0.35 : 0.0))
+                        .fill(Color.white.opacity(splitPressed ? 0.32 : 0.0))
                         .frame(width: buttonSide * 0.92, height: buttonSide * 0.92)
                         .allowsHitTesting(false)
                     ImmediatePressSurface(
                         onDown: {
-                            if canSplit {
-                                splitPressed = true
-                            }
+                            guard canSplit else { return }
+                            splitPressed = true
                         },
                         onUp: {
                             let wasPressed = splitPressed
@@ -12341,7 +12363,8 @@ struct ActionButtonsHUD: View, Equatable {
                     )
                 }
                 .frame(width: buttonSide, height: buttonSide)
-                .scaleEffect(splitPressed ? 1.06 : 1.0)
+                .scaleEffect(splitPressed ? 0.96 : 1.0)
+                .animation(.easeOut(duration: 0.06), value: splitPressed)
                 .allowsHitTesting(canSplit)
                 .accessibilityLabel("Split cell")
                 .accessibilityIdentifier("hud.split")
@@ -12350,27 +12373,24 @@ struct ActionButtonsHUD: View, Equatable {
 
             let shootHitOverlay = AnyView(
                 ZStack {
-                    if isFeedingHeld || feedPressed {
-                        Circle()
-                            .stroke(Color.white.opacity(isFeedingHeld ? 0.65 : 0.35), lineWidth: max(2, 3 * s))
-                            .frame(width: buttonSide * 0.94, height: buttonSide * 0.94)
-                            .allowsHitTesting(false)
-                    }
+                    // Same stability rule as the split button: the CCBI owns the
+                    // hold visual (its "Fill" timeline), so no conditional views
+                    // may appear around the raw press surface.
                     ImmediatePressSurface(
                         onDown: {
+                            guard canFeed else { return }
                             feedPressed = true
-                            feedSequencePlayID += 1
                             onFeedDown()
                         },
                         onUp: {
                             feedPressed = false
-                            feedSequencePlayID += 1
                             onFeedUp()
                         }
                     )
                 }
                 .frame(width: buttonSide, height: buttonSide)
-                .scaleEffect(isFeedingHeld ? feedButtonScale : (feedPressed ? 1.04 : 1.0))
+                .scaleEffect(feedPressed ? 0.96 : 1.0)
+                .animation(.easeOut(duration: 0.06), value: feedPressed)
                 .allowsHitTesting(canFeed)
                 .accessibilityLabel("Eject mass")
                 .accessibilityIdentifier("hud.feed")
@@ -12384,6 +12404,9 @@ struct ActionButtonsHUD: View, Equatable {
                     "_shootButton": canFeed ? ((feedPressed || isFeedingHeld) ? 0.60 : 1.0) : 0.50,
                     "_alternativeShootButton": canFeed ? ((feedPressed || isFeedingHeld) ? 0.60 : 1.0) : 0.50
                 ],
+                // Controls-Left/Sides/Right.ccbi contain the authentic "Fill"
+                // timeline for the eject button; hold plays it, release returns
+                // to the idle timeline.
                 activeSequenceName: isFeedingHeld ? "Fill" : "Default Timeline",
                 sequencePlayID: feedSequencePlayID,
                 slotViews: [
@@ -12504,26 +12527,42 @@ struct EmojiWidgetHUD: View, Equatable {
             let sceneH = max(1, geometry.size.height - topInset)
             let seqName: String? = isOpen ? "enter" : (toggleSeqID > 0 ? "leave" : "Default Timeline")
 
-            let selectorSide = btnSide * 0.66
-            let panelWidth = btnSide * 1.15
-            let panelHeight = selectorSide * CGFloat(emotes.count) + 10 * s
-            let selectorList = AnyView(
-                VStack(spacing: 4 * s) {
-                    ForEach(emotes, id: \.self) { asset in
-                        Button(action: { onSelect(asset) }) {
-                            Image(asset)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: selectorSide, height: selectorSide)
-                                .clipShape(Circle())
-                                .opacity(isOnCooldown ? 0.45 : 1.0)
-                        }
-                        .buttonStyle(CCBIMenuItemButtonStyle())
-                        .disabled(isOnCooldown)
-                        .accessibilityIdentifier("hud.emote.\(asset)")
-                    }
+            // EmojiWidget.ccbi: _selectorFrame is an MCFramedSprite
+            // (FramedSprites/Bundle/MCFS_leaderboard_content_float.plist) sized
+            // 100% x 150% of _selectorArea. Retail ships exactly two free
+            // emotes (emoji_flash_tongue / emoji_scared), stacked 40pt apart.
+            let selectorSide = btnSide * 0.92
+            let panelWidth = btnSide
+            let panelGap = 3 * s
+            let panelPad = 5 * s
+            let panelHeight = selectorSide * CGFloat(emotes.count) + panelGap * CGFloat(max(0, emotes.count - 1)) + panelPad * 2
+            let panelFrame: AnyView = {
+                if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
+                    let pair = mcfs.uiImageAndInsets(forUIScale: s)
+                    return AnyView(Image(uiImage: pair.0).resizable(capInsets: pair.1, resizingMode: .stretch))
                 }
-                .padding(.vertical, 5 * s)
+                return AnyView(MCFSFrame(name: "mcfs-leaderboard-content-float"))
+            }()
+            let selectorList = AnyView(
+                ZStack {
+                    panelFrame
+                    VStack(spacing: panelGap) {
+                        ForEach(emotes, id: \.self) { asset in
+                            Button(action: { onSelect(asset) }) {
+                                Image(asset)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: selectorSide, height: selectorSide)
+                                    .clipShape(Circle())
+                                    .opacity(isOnCooldown ? 0.45 : 1.0)
+                            }
+                            .buttonStyle(CCBIMenuItemButtonStyle())
+                            .disabled(isOnCooldown)
+                            .accessibilityIdentifier("hud.emote.\(asset)")
+                        }
+                    }
+                    .padding(.vertical, panelPad)
+                }
                 .frame(width: panelWidth, height: panelHeight)
             )
 
@@ -12531,9 +12570,10 @@ struct EmojiWidgetHUD: View, Equatable {
                 ccbFile: "EmojiWidget.ccbi",
                 context: CCBIBindingContext(
                     actions: ["onToggle": onToggle],
+                    visibilityOverrides: ["_selectorFrame": false],
                     activeSequenceName: seqName,
                     sequencePlayID: toggleSeqID,
-                    heightOverrides: ["_selectorArea": 76],
+                    heightOverrides: ["_selectorArea": panelHeight / s],
                     slotViews: ["_selector": selectorList],
                     designScaleModifier: { _ in s }
                 )
@@ -14232,7 +14272,6 @@ struct PlayerArrow: View {
     @Binding var zoomLevel: CGFloat
     
     var body: some View {
-        let s = OriginalGameplay.uiScale(for: geometry.size)
         let screenCenter = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
         let direction = joystickIsDragging ? joystickOffset : lastJoystickDirection
         let angle = atan2(Double(direction.height), Double(direction.width))
@@ -14241,31 +14280,24 @@ struct PlayerArrow: View {
         for cell in playerCells {
             let dx = cell.position.x - playerCenter.x
             let dy = cell.position.y - playerCenter.y
-            extent = max(extent, sqrt(dx * dx + dy * dy) + cell.cachedSolidRadius)
+            extent = max(extent, sqrt(dx * dx + dy * dy) + cell.cachedVisualRadius)
         }
         
         let playerScreenCenter = CGPoint(
             x: screenCenter.x + (playerCenter.x - cameraCenter.x) * zoomLevel,
             y: screenCenter.y + (playerCenter.y - cameraCenter.y) * zoomLevel
         )
-        // DirectionArrow::calculateTotalRadiusWithMassCenter: clamps the
-        // arrow's left tip to 44% of the window height, then the sprite
-        // (47x42 px @2x) hangs outward from that tip.
-        let arrowW = 23.5 * s
-        let arrowH = 21.0 * s
-        let tipOffset = min(extent * zoomLevel, geometry.size.height * 0.44) + 5.0 * s
+        // DirectionArrow::calculateTotalRadiusWithMassCenter: (0x10006e3f8)
+        //   radius = (distance(massCenter, cell) + cell.radius) * cellsRoot.scale
+        //   radius = clamp(radius, 0, windowArea.height * 0.44)
+        // The arrow sprite is a raw ingameUI.png frame (47x42 px @2x -> 23.5x21
+        // points), anchored at (0, 0.5), so its left edge sits exactly at that
+        // radius. There is no extra per-uiScale padding or +5pt nudge.
+        let arrowW = 23.5
+        let tipOffset = min(extent * zoomLevel, geometry.size.height * 0.44)
         let rawOffset = tipOffset + arrowW * 0.5
-        let rawX = playerScreenCenter.x + (rawOffset * CGFloat(cos(angle)))
-        let rawY = playerScreenCenter.y + (rawOffset * CGFloat(sin(angle)))
-        
-        let padding: CGFloat = 16 * s
-        let minX = padding + geometry.safeAreaInsets.leading
-        let maxX = geometry.size.width - padding - geometry.safeAreaInsets.trailing
-        let minY = padding + geometry.safeAreaInsets.top
-        let maxY = geometry.size.height - padding - geometry.safeAreaInsets.bottom
-        
-        let clampedX = min(maxX, max(minX, rawX))
-        let clampedY = min(maxY, max(minY, rawY))
+        let posX = playerScreenCenter.x + (rawOffset * CGFloat(cos(angle)))
+        let posY = playerScreenCenter.y + (rawOffset * CGFloat(sin(angle)))
         let dirSprite = CCBIAtlasStore.shared.sprite(for: "GeneratedAssets/spritesheets/Bundle/All/ingameUI/direction_arrow.png")?.image
         
         return Group {
@@ -14284,7 +14316,7 @@ struct PlayerArrow: View {
                     .rotationEffect(Angle(radians: angle + Double.pi / 2))
             }
         }
-        .position(x: clampedX, y: clampedY)
+        .position(x: posX, y: posY)
     }
 }
 

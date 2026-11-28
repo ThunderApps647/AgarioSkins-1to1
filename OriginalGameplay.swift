@@ -103,6 +103,20 @@ enum OriginalGameplay {
     /// `JoystickView::initWithEaseFactor:` (`0x1000e2b1c`): iPad sizes joystick from physical inch height
     /// (`1.04434"` bg, `0.5446"` stick); iPhone scales native `82x82` / `42.5x42.5` Controls sprites by `uiScale`.
     static func joystickMetrics(for viewportSize: CGSize, uiScale s: CGFloat, isPhoneOverride: Bool? = nil) -> (bgSide: CGFloat, knobSide: CGFloat, maxRadius: CGFloat) {
+        #if canImport(UIKit)
+        let isPhone = isPhoneOverride ?? (UIDevice.current.userInterfaceIdiom != .pad)
+        #else
+        let isPhone = isPhoneOverride ?? true
+        #endif
+        if !isPhone {
+            // Standard iPad Retina density is 264 ppi / 2x = 132 pt/inch; a 13" Pro panel
+            // is the same pt/inch, so the joystick stays a physical 1.04" on every iPad.
+            let ptPerInch: CGFloat = 132.0
+            let bg = CGFloat(1.04434) * ptPerInch
+            let knob = CGFloat(0.5446) * ptPerInch
+            let maxR = bg * 0.5 - knob * 0.25
+            return (bg, knob, maxR)
+        }
         let bg = 82.0 * s
         let knob = 42.5 * s
         let maxR = bg * 0.5 - knob * 0.25

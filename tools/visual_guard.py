@@ -75,7 +75,7 @@ def main(argv: list[str]) -> int:
     for base in baselines:
         cur = current_dir / base.name
         if not cur.exists():
-            rows.append((base.name, 0.0, 0.0, "MISSING"))
+            rows.append((base.name, 0.0, 0.0, "MISSING", "n/a"))
             failures.append(f"{base.name}: snapshot missing (did the render test crash?)")
             continue
         mean, changed, tile, tile_ratio = compare(cur, base)
