@@ -47,9 +47,22 @@ final class AgarUITests: XCTestCase {
 
     @discardableResult
     private func waitAndTap(_ element: XCUIElement, timeout: TimeInterval = 5.0) -> Bool {
-        guard element.waitForExistence(timeout: timeout) else { return false }
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        return true
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            let candidate = element.firstMatch
+            if candidate.exists {
+                if candidate.isHittable {
+                    candidate.tap()
+                    return true
+                }
+                if candidate.frame.width > 0 && candidate.frame.height > 0 {
+                    candidate.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    return true
+                }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return false
     }
 
     private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval = 4.0) -> Bool {
