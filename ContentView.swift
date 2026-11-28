@@ -12353,13 +12353,13 @@ struct ActionButtonsHUD: View, Equatable {
                         .allowsHitTesting(false)
                     ImmediatePressSurface(
                         onDown: {
-                            guard canSplit else { return }
+                            guard canSplit, !splitPressed else { return }
                             splitPressed = true
                         },
                         onUp: {
-                            let wasPressed = splitPressed
+                            guard splitPressed else { return }
                             splitPressed = false
-                            if wasPressed && canSplit {
+                            if canSplit {
                                 onSplit()
                             }
                         }
@@ -12381,11 +12381,12 @@ struct ActionButtonsHUD: View, Equatable {
                     // may appear around the raw press surface.
                     ImmediatePressSurface(
                         onDown: {
-                            guard canFeed else { return }
+                            guard canFeed, !feedPressed else { return }
                             feedPressed = true
                             onFeedDown()
                         },
                         onUp: {
+                            guard feedPressed else { return }
                             feedPressed = false
                             onFeedUp()
                         }
@@ -12444,6 +12445,18 @@ struct ActionButtonsHUD: View, Equatable {
                     .accessibilityLabel("Fast eject")
                     .accessibilityIdentifier("hud.macro")
                     .accessibilityAddTraits(.isButton)
+            }
+            // A press that is still down when ejecting becomes illegal (the cell
+            // dropped under the feed threshold) never sees its touch-up: the
+            // surface is disabled and the game loop clears the hold. Reset the
+            // local press flags too, otherwise the next tap is swallowed by the
+            // "already pressed" guard and the button looks dead.
+            .onChange(of: canFeed) { allowed in
+                if !allowed {
+                    feedPressed = false
+                    splitPressed = false
+                    macroPressed = false
+                }
             }
         }
     }
@@ -14296,7 +14309,8 @@ struct PlayerArrow: View {
         // The arrow sprite is a raw ingameUI.png frame (47x42 px @2x -> 23.5x21
         // points), anchored at (0, 0.5), so its left edge sits exactly at that
         // radius. There is no extra per-uiScale padding or +5pt nudge.
-        let arrowW = 23.5
+        let arrowW: CGFloat = 23.5
+        let arrowH: CGFloat = 21.0
         let tipOffset = min(extent * zoomLevel, geometry.size.height * 0.44)
         let rawOffset = tipOffset + arrowW * 0.5
         let posX = playerScreenCenter.x + (rawOffset * CGFloat(cos(angle)))
