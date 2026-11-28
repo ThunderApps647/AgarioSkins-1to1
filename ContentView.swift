@@ -12580,7 +12580,11 @@ struct EmojiWidgetHUD: View, Equatable {
             let panelWidth = btnSide
             let panelGap = 3 * s
             let panelPad = 5 * s
-            let panelHeight = selectorSide * CGFloat(emotes.count) + panelGap * CGFloat(max(0, emotes.count - 1)) + panelPad * 2
+            let naturalHeight = selectorSide * CGFloat(emotes.count) + panelGap * CGFloat(max(0, emotes.count - 1)) + panelPad * 2
+            // Retail: _selectorFrame is 150% of the 45-design-pt _selectorArea, i.e. a
+            // fixed 67.5 design-pt viewport. Two 39.17-pt cells already overflow it, so
+            // the list scrolls instead of the panel growing with the emote count.
+            let panelHeight = min(naturalHeight, 67.5 * s)
             let panelFrame: AnyView = {
                 if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
                     let pair = mcfs.uiImageAndInsets(forUIScale: s)
