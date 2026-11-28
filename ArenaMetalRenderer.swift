@@ -947,9 +947,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let sy = Float(tok.position.y) * zoomPx + screenOffY
                 let idx = Int(tok.id.uuidString.prefix(8), radix: 16) ?? 0
                 let palette = Self.tokenPalette
+                // Retail food pellets are octagons, not discs.
                 appendDiskFan(cx: sx, cy: sy,
                               radius: Float(tok.radius) * zoomPx,
-                              count: 18,
+                              count: 8,
                               color: palette[abs(idx) % palette.count])
 
             case .ejected(let m, let st):
