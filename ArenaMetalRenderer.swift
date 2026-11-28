@@ -970,9 +970,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // (0,228,0) over the (0,255,0) body, i.e. the contour pass grows the
                 // spiked polygon by 6 screen points and the body pass fills right up
                 // to the nominal radius.
-                let borderOff = 6.0 / max(0.01, ptZoom)
-                let bodyOff = 0.0
-                let innerScale = max(0.0, 1.0 - 6.0 / max(0.001, rW * ptZoom))
+                let borderOff: Float = 6.0 / max(0.01, ptZoom)
+                let bodyOff: Float = 0.0
+                let innerScale: Float = max(0.0, 1.0 - 6.0 / max(0.001, rW * ptZoom))
                 if v.deformedVertices.count >= 8 {
                     // calculateVirusEdgeRadiusDelta stores r*0.02 + 5; drawOutlineWithVertices
                     // then draws (r+10)/r and (r+5)/r, and drawFillingWithVertices adds the
@@ -1107,8 +1107,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     // instead of covering it (retail 11" capture: skin art out to
                     // r - 3 pt, then a skin-coloured rim out to r). Party cells inset
                     // 6 pt so the 5 pt orange ring and 1 pt yellow seam stay visible.
-                    let skinInset = showPartyBorder ? 6.0 : 3.0
-                    let vertexScale = max(0.5, 1.0 - skinInset / max(0.001, baseRadius * ptZoom)) * spawn
+                    let skinInset: CGFloat = showPartyBorder ? 6.0 : 3.0
+                    let skinRadius: CGFloat = max(0.001, baseRadius * ptZoom)
+                    let skinBaseScale: CGFloat = 1.0 - skinInset / skinRadius
+                    let vertexScale: Float = Float(max(0.5, skinBaseScale) * spawn)
                     let rFallback = max(1.5, baseRadius * zoomPx)
                     drawTexturedFan(enc: enc, texture: skinTex, cx: sx, cy: sy,
                                     verts: c.deformedVertices, zoomPx: zoomPx,
