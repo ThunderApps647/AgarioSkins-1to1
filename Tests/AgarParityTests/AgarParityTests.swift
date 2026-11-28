@@ -840,8 +840,10 @@ final class AgarParityTests: XCTestCase {
         let actualMass = Double(AgarPhysicsCore.applyOfflineMassDecay(mass: 10000, isPlayer: true, dt: 0.02))
         XCTAssertEqual(actualMass, expectedMass, accuracy: 1e-4)
 
-        // Verify .ccbi 480x320 UI scale on iPad & iPhone, plus resourceScaleFactor
-        XCTAssertEqual(Double(OriginalGameplay.uiScale(for: CGSize(width: 1024, height: 768), isPhoneOverride: false)), 1024.0 / 480.0, accuracy: tol)
+        // Verify the retail HUD scale: iPhone keeps the .ccbi 480x320 rule, iPad is
+        // height/400 (measured from the 11" capture: the 39.1724-pt emote toggle spans
+        // 81.5 actual pt -> 2.08 at 834 pt tall, not 2.49).
+        XCTAssertEqual(Double(OriginalGameplay.uiScale(for: CGSize(width: 1024, height: 768), isPhoneOverride: false)), 768.0 / 400.0, accuracy: tol)
         XCTAssertEqual(Double(OriginalGameplay.uiScale(for: CGSize(width: 852, height: 393), isPhoneOverride: true)), 393.0 / 320.0, accuracy: tol)
         XCTAssertEqual(Double(OriginalGameplay.resourceScaleFactor(isPhoneOverride: true)), 0.46875, accuracy: tol)
         XCTAssertEqual(Double(OriginalGameplay.resourceScaleFactor(isPhoneOverride: false)), 1.0, accuracy: tol)
