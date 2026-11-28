@@ -15,8 +15,15 @@ targets:
     sources:
       - path: .
         excludes:
+          - ".git"
+          - ".git/**"
+          - ".gitignore"
           - ".github/**"
           - ".swiftpm/**"
+          - "tools/**"
+          - "AGENTS.md"
+          - "PARITY_AUDIT.md"
+          - "README.md"
           - "Package.swift"
           - "project.yml"
           - "project.json"
