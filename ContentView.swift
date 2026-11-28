@@ -3737,12 +3737,15 @@ struct GameWorldView: View {
         let dirAngle = atan2(Double(dy), Double(dx))
         let arrowPos = CGPoint(x: ellipseCentre.x + radiusX * CGFloat(cos(dirAngle)),
                                y: ellipseCentre.y + radiusY * CGFloat(sin(dirAngle)))
-        // CCB frame is 127x98 px @2x -> 63.5x49 pt; _defaultArrow is rotated 270 in
-        // the CCBI so the up-pointing art points left at rotation 0 (the CCB uses a
-        // counter-clockwise angle, Cocos a clockwise one). Drawing the pristine
-        // up-pointing frame and adding +90 degrees lands on the same heading.
-        let arrowW: CGFloat = 63.5
-        let arrowH: CGFloat = 49.0
+        // CCB frame is 127x98 px @2x -> 63.5x49 design pt on the arena's FixedWidth
+        // canvas, so it follows arenaScreenScale (h/320 on iPhone, w/768 on iPad),
+        // not the menu uiScale. _defaultArrow is rotated 270 in the CCBI so the
+        // up-pointing art points left at rotation 0 (the CCB uses a counter-clockwise
+        // angle, Cocos a clockwise one). Drawing the pristine up-pointing frame and
+        // adding +90 degrees lands on the same heading.
+        let hudScale = OriginalGameplay.arenaScreenScale(for: size)
+        let arrowW: CGFloat = 63.5 * hudScale
+        let arrowH: CGFloat = 49.0 * hudScale
         let arrowAsset = darkModeGrid
             ? "GeneratedAssets/spritesheets/Bundle/All/ingameUI/friend_tracker_arrow.png"
             : "GeneratedAssets/spritesheets/Bundle/All/ingameUI/friend_tracker_arrow_darkmode.png"
@@ -3764,7 +3767,7 @@ struct GameWorldView: View {
         if !name.isEmpty,
            let sprite = TextSpriteCache.shared.partyNameSprite(name),
            let resolved = resolver.resolve("ptxt:" + name, context: context, make: { sprite.image }) {
-            let labelFontSize: CGFloat = 16
+            let labelFontSize: CGFloat = 7.68 * hudScale
             let scale = labelFontSize / TextSpriteCache.shared.referenceFontSize
             let w = sprite.size.width * scale
             let h = sprite.size.height * scale
