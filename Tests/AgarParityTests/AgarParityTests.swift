@@ -257,6 +257,8 @@ final class AgarParityTests: XCTestCase {
             lastMatchStats: MatchSummaryStats(highestMass: 1840, foodEaten: 412, cellsEaten: 9, timeAliveSec: 268, leaderboardTimeSec: 112, topPosition: 2),
             onPlayOnline: {}
         )
+        // Warm up CCBIAtlasStore / SwiftUI hosting layout so 01_MenuMain is deterministic
+        _ = try? renderSwiftUI(menuView, size: phoneSize, waitSec: 0.5)
         try saveSnapshot(renderSwiftUI(menuView, size: phoneSize, waitSec: 1.5), name: "01_MenuMain.png")
 
         // 2. Settings
