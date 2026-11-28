@@ -141,7 +141,10 @@ enum AgarPhysicsCore {
         groups.reserveCapacity(min(cells.count, 64))
         for i in cells.indices {
             groups[cells[i].ownerID, default: []].append(i)
-            radii[i] = cells[i].cachedSolidRadius
+            // Separate on the *drawn* radius: cells carry a 6 pt contour outside their
+            // solid radius, so pushing to exactly rA+rB left the silhouettes visibly
+            // overlapping when a split pair came to rest against each other.
+            radii[i] = max(cells[i].cachedSolidRadius, cells[i].cachedVisualRadius)
         }
 
         let squashFactor = OriginalGameplay.percentageOfCellToSquash
@@ -683,10 +686,11 @@ extension AgarPhysicsCore {
             for k in 0..<vertexCount {
                 let prev = oldDisp[(k - 1 + vertexCount) % vertexCount]
                 let next = oldDisp[(k + 1) % vertexCount]
-                let jittered = min(CGFloat(10.0),
-                                   max(CGFloat(-10.0),
-                                       (oldDisp[k] + CGFloat.random(in: -0.5...0.5) * stepScale) * decay))
-                disp[k] = (prev + next + jittered * 8.0) / 10.0
+                // No idle jitter: retail only displaces a vertex when something actually
+                // touches the silhouette (collision push below) or the arena wall. A
+                // per-frame random term made every cell breathe non-stop.
+                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay))
+                disp[k] = (prev + next + relaxed * 8.0) / 10.0
             }
 
             let targets = collisionTargets(center: pos, radius: visualRadius, cellIndex: i,
@@ -819,10 +823,11 @@ extension AgarPhysicsCore {
             for k in 0..<vertexCount {
                 let prev = oldDisp[(k - 1 + vertexCount) % vertexCount]
                 let next = oldDisp[(k + 1) % vertexCount]
-                let jittered = min(CGFloat(10.0),
-                                   max(CGFloat(-10.0),
-                                       (oldDisp[k] + CGFloat.random(in: -0.5...0.5) * stepScale) * decay))
-                disp[k] = (prev + next + jittered * 8.0) / 10.0
+                // No idle jitter: retail only displaces a vertex when something actually
+                // touches the silhouette (collision push below) or the arena wall. A
+                // per-frame random term made every cell breathe non-stop.
+                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay))
+                disp[k] = (prev + next + relaxed * 8.0) / 10.0
             }
 
             let targets = collisionTargets(center: pos, radius: visualRadius, cellIndex: -1,

@@ -966,9 +966,13 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // drawOutlineWithVertices scales by (r*zoom + 10)/(r*zoom), so the
                 // 10 and 5 offsets are screen points, not world units.
                 let spikeDelta = rW * Float(OriginalGameplay.virusEdgeRadiusMultiplier) + 5.0
-                let borderOff = 10.0 / max(0.01, ptZoom)
-                let bodyOff = 5.0 / max(0.01, ptZoom)
-                let innerScale = max(0.0, 1.0 - 10.0 / max(0.001, rW * ptZoom))
+                // Retail 11" capture: a 40 pt virus shows a 6 pt darker-green rim
+                // (0,228,0) over the (0,255,0) body, i.e. the contour pass grows the
+                // spiked polygon by 6 screen points and the body pass fills right up
+                // to the nominal radius.
+                let borderOff = 6.0 / max(0.01, ptZoom)
+                let bodyOff = 0.0
+                let innerScale = max(0.0, 1.0 - 6.0 / max(0.001, rW * ptZoom))
                 if v.deformedVertices.count >= 8 {
                     // calculateVirusEdgeRadiusDelta stores r*0.02 + 5; drawOutlineWithVertices
                     // then draws (r+10)/r and (r+5)/r, and drawFillingWithVertices adds the
@@ -1007,10 +1011,13 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 //   outline at (r + 10) / r, body fill at (r + 5) / r.
                 // drawFillingWithVertices (0x1003a528c) then paints an inner disc at (r - 10) / r.
                 let isSmall = baseRadius <= 18.0
-                // (r*zoom + 10)/(r*zoom): 10 and 5 are fixed screen points.
-                let borderOff = 10.0 / max(0.01, ptZoom)
-                let bodyOff = 5.0 / max(0.01, ptZoom)
-                let innerScale = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius * ptZoom))
+                // Fixed screen-point outline, matching the retail capture (contour
+                // grows the polygon by 6 pt, the translucent band by 3 pt, and the
+                // opaque core is inset by 6 pt). The old 10/5/10 ring read as a
+                // "super big border" next to the shipped build.
+                let borderOff = 6.0 / max(0.01, ptZoom)
+                let bodyOff = 3.0 / max(0.01, ptZoom)
+                let innerScale = max(0.0, 1.0 - 6.0 / max(0.001, baseRadius * ptZoom))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1095,9 +1102,13 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // (0x1003a56f0) scales the party skin geometry by 1 - 6/(r*zoom),
                 // but calcTexCoordsInto still uses the unscaled vertices.
                 if let skinTex {
-                    let vertexScale = (showPartyBorder
-                        ? max(0.5, 1.0 - 6.0 / max(0.001, baseRadius * ptZoom))
-                        : 1.0) * spawn
+                    // Every cell keeps a visible contour. The outline disc was already
+                    // painted at radius r above; inset the artwork so it leaves a ring
+                    // instead of covering it (retail 11" capture: skin art out to
+                    // r - 3 pt, then a skin-coloured rim out to r). Party cells inset
+                    // 6 pt so the 5 pt orange ring and 1 pt yellow seam stay visible.
+                    let skinInset = showPartyBorder ? 6.0 : 3.0
+                    let vertexScale = max(0.5, 1.0 - skinInset / max(0.001, baseRadius * ptZoom)) * spawn
                     let rFallback = max(1.5, baseRadius * zoomPx)
                     drawTexturedFan(enc: enc, texture: skinTex, cx: sx, cy: sy,
                                     verts: c.deformedVertices, zoomPx: zoomPx,

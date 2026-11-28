@@ -227,7 +227,17 @@ enum OriginalGameplay {
     static func uiScale(for size: CGSize, isPhoneOverride: Bool? = nil) -> CGFloat {
         let w = max(size.width, 1)
         let h = max(size.height, 1)
-        let s = min(h / 320.0, w / 480.0)
+        #if canImport(UIKit)
+        let isPhone = isPhoneOverride ?? (UIDevice.current.userInterfaceIdiom != .pad)
+        #else
+        let isPhone = isPhoneOverride ?? true
+        #endif
+        // iPhone: the CCBI HUD canvas is 480x320 (aspect-fit, so h/320 on tall phones).
+        // iPad: the same widgets are authored against a 400-pt-tall canvas — verified
+        // against the retail 11" iPad capture (1194x834): the 39.1724-pt emote toggle
+        // and pause button both rasterise 81.5 pt wide, i.e. 834/400 = 2.085. The old
+        // min(h/320, w/480) rule produced 2.4875 there (~20% oversized HUD).
+        let s = isPhone ? min(h / 320.0, w / 480.0) : (h / 400.0)
         return max(0.5, s)
     }
 

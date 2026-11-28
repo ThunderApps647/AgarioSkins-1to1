@@ -4954,14 +4954,11 @@ struct ContentView: View {
                                 let s = OriginalGameplay.uiScale(for: geometry.size)
                                 let metrics = OriginalGameplay.joystickMetrics(for: geometry.size, uiScale: s)
                                 let bgRadius = metrics.bgSide * 0.5
-                                let minRadius = bgRadius * 0.6
-                                // `JoystickInput::totalRadius` (`0x10028dcac`) = max + min.
-                                var basePos = joystickBasePosition ?? value.startLocation
-                                basePos = AgarJoystickInput.followJoystick(
-                                    currentCenter: basePos,
-                                    touchPoint: value.location,
-                                    totalRadius: bgRadius + minRadius
-                                )
+                                // Retail iOS spawns the stick under the finger and keeps its
+                                // base anchored there for the whole drag; only the knob travels.
+                                // (The arcade "base follows the touch past totalRadius" behaviour
+                                // is not what the shipped iOS build does.)
+                                let basePos = joystickBasePosition ?? value.startLocation
                                 joystickBasePosition = basePos
                                 let dx = value.location.x - basePos.x
                                 let dy = value.location.y - basePos.y
@@ -11949,21 +11946,25 @@ private struct StrokedHUDText: View {
     let text: String
     let fontSize: CGFloat
     let fill: Color
+    /// Outline radius in points. Scales with the HUD, so the iPad look matches the
+    /// phone look instead of turning into a hairline at 2x uiScale.
+    var strokeWidth: CGFloat = 0.6
+    var strokeColor: Color = Color(white: 0.42)
 
     var body: some View {
         let base = Text(text)
             .font(.custom("OpenSans-Bold", size: fontSize))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
+        let w = strokeWidth
         return ZStack {
             ForEach(0..<8, id: \.self) { i in
                 let angle = CGFloat(i) * .pi / 4
-                base.foregroundColor(Color(white: 0.45))
-                    .offset(x: cos(angle) * 0.6, y: sin(angle) * 0.6)
+                base.foregroundColor(strokeColor)
+                    .offset(x: cos(angle) * w, y: sin(angle) * w)
             }
-            base.foregroundColor(Color(white: 0.45)).offset(x: -0.35, y: 0.9)
-            base.foregroundColor(Color(white: 0.45)).offset(x: 0.35, y: 0.9)
-            base.foregroundColor(Color(white: 0.45)).offset(y: 1.05)
+            // Drop shadow under the fill.
+            base.foregroundColor(strokeColor).offset(y: w * 1.7)
             base.foregroundColor(fill)
         }
     }
@@ -12156,13 +12157,11 @@ struct LeaderboardHUDButton: View {
                     let rowColor = row.isPlayer ? rowColorPlayer : rowColorWhite
                     let maxNameW = max(20, expandedWidth - 34 * uiScale)
                     HStack(spacing: 4 * uiScale) {
-                        Text("\(row.rank).")
-                            .font(.custom("OpenSans-Bold", size: 13 * uiScale))
-                            .foregroundColor(rowColor)
-                        Text(fittedRowText(row.name, maxWidth: maxNameW))
-                            .font(.custom("OpenSans-Bold", size: 14 * uiScale))
-                            .foregroundColor(rowColor)
-                            .lineLimit(1)
+                        StrokedHUDText(text: "\(row.rank).", fontSize: 13 * uiScale,
+                                       fill: rowColor, strokeWidth: 0.62 * uiScale)
+                        StrokedHUDText(text: fittedRowText(row.name, maxWidth: maxNameW),
+                                       fontSize: 14 * uiScale, fill: rowColor,
+                                       strokeWidth: 0.62 * uiScale)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 7 * uiScale)
@@ -12224,6 +12223,10 @@ struct LeaderboardHUDButton: View {
 private final class ImmediateTouchView: UIView {
     var onDown: (() -> Void)?
     var onUp: (() -> Void)?
+    /// Called instead of onUp when the press ends because the finger left the button
+    /// (or the system cancelled the touch). nil keeps the onUp behaviour.
+    var onCancel: (() -> Void)?
+    var cancelsOnExit: Bool = true
     private var isPressTracking = false
     private weak var activeTouch: UITouch?
     
@@ -12254,7 +12257,23 @@ private final class ImmediateTouchView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
         if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
-            finishPress()
+            finishPress(cancelled: true)
+        }
+    }
+
+    /// Cocos menu-item semantics: the item stays "selected" only while the finger is
+    /// inside it. Dragging off the button reverts the pressed art and swallows the
+    /// action (for eject, the hold also stops).
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        guard cancelsOnExit, isPressTracking else { return }
+        guard let touch = activeTouch, touches.contains(where: { $0 === touch }) else { return }
+        let p = touch.location(in: self)
+        let radius = min(bounds.width, bounds.height) / 2
+        let dx = p.x - bounds.midX
+        let dy = p.y - bounds.midY
+        if dx * dx + dy * dy > radius * radius {
+            finishPress(cancelled: true)
         }
     }
 
@@ -12265,17 +12284,23 @@ private final class ImmediateTouchView: UIView {
         }
     }
     
-    private func finishPress() {
+    private func finishPress(cancelled: Bool = false) {
         guard isPressTracking else { return }
         isPressTracking = false
         activeTouch = nil
-        onUp?()
+        if cancelled {
+            (onCancel ?? onUp)?()
+        } else {
+            onUp?()
+        }
     }
 }
 
 private struct ImmediatePressSurface: UIViewRepresentable {
     let onDown: () -> Void
     let onUp: () -> Void
+    var onCancel: (() -> Void)? = nil
+    var cancelsOnExit: Bool = true
     
     func makeUIView(context: Context) -> ImmediateTouchView {
         let view = ImmediateTouchView()
@@ -12283,12 +12308,16 @@ private struct ImmediatePressSurface: UIViewRepresentable {
         view.isMultipleTouchEnabled = false
         view.onDown = onDown
         view.onUp = onUp
+        view.onCancel = onCancel
+        view.cancelsOnExit = cancelsOnExit
         return view
     }
     
     func updateUIView(_ view: ImmediateTouchView, context: Context) {
         view.onDown = onDown
         view.onUp = onUp
+        view.onCancel = onCancel
+        view.cancelsOnExit = cancelsOnExit
     }
 }
 
@@ -12362,12 +12391,14 @@ struct ActionButtonsHUD: View, Equatable {
                             if canSplit {
                                 onSplit()
                             }
+                        },
+                        onCancel: {
+                            // Dragged off the button: release the pressed art, no split.
+                            splitPressed = false
                         }
                     )
                 }
                 .frame(width: buttonSide, height: buttonSide)
-                .scaleEffect(splitPressed ? 0.96 : 1.0)
-                .animation(.easeOut(duration: 0.06), value: splitPressed)
                 .allowsHitTesting(canSplit)
                 .accessibilityLabel("Split cell")
                 .accessibilityIdentifier("hud.split")
@@ -12393,8 +12424,6 @@ struct ActionButtonsHUD: View, Equatable {
                     )
                 }
                 .frame(width: buttonSide, height: buttonSide)
-                .scaleEffect(feedPressed ? 0.96 : 1.0)
-                .animation(.easeOut(duration: 0.06), value: feedPressed)
                 .allowsHitTesting(canFeed)
                 .accessibilityLabel("Eject mass")
                 .accessibilityIdentifier("hud.feed")
@@ -12559,25 +12588,44 @@ struct EmojiWidgetHUD: View, Equatable {
                 }
                 return AnyView(MCFSFrame(name: "mcfs-leaderboard-content-float"))
             }()
+            // Retail _selector is an MCScrollList: every emote sits in its own framed
+            // cell (MCFramedSprite, 39.17 x 39.17 design) inside a clipping node, and
+            // the list scrolls when the emotes overflow the panel height.
+            let itemFrame: AnyView = {
+                if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
+                    let pair = mcfs.uiImageAndInsets(forUIScale: s)
+                    return AnyView(Image(uiImage: pair.0).resizable(capInsets: pair.1, resizingMode: .stretch))
+                }
+                return AnyView(MCFSFrame(name: "mcfs-leaderboard-content-float"))
+            }()
             let selectorList = AnyView(
                 ZStack {
                     panelFrame
-                    VStack(spacing: panelGap) {
-                        ForEach(emotes, id: \.self) { asset in
-                            Button(action: { onSelect(asset) }) {
-                                Image(asset)
-                                    .resizable()
-                                    .scaledToFill()
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: panelGap) {
+                            ForEach(emotes, id: \.self) { asset in
+                                Button(action: { onSelect(asset) }) {
+                                    ZStack {
+                                        itemFrame
+                                        Image(asset)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: selectorSide * 0.80, height: selectorSide * 0.80)
+                                            .clipShape(Circle())
+                                    }
                                     .frame(width: selectorSide, height: selectorSide)
-                                    .clipShape(Circle())
                                     .opacity(isOnCooldown ? 0.45 : 1.0)
+                                }
+                                .buttonStyle(CCBIMenuItemButtonStyle())
+                                .disabled(isOnCooldown)
+                                .accessibilityIdentifier("hud.emote.\(asset)")
                             }
-                            .buttonStyle(CCBIMenuItemButtonStyle())
-                            .disabled(isOnCooldown)
-                            .accessibilityIdentifier("hud.emote.\(asset)")
                         }
+                        .padding(.vertical, panelPad)
                     }
-                    .padding(.vertical, panelPad)
+                    .frame(width: panelWidth, height: panelHeight, alignment: .top)
+                    .scrollDisabled(emotes.count <= 2)
+                    .clipped()
                 }
                 .frame(width: panelWidth, height: panelHeight)
             )
@@ -14292,11 +14340,15 @@ struct PlayerArrow: View {
         let direction = joystickIsDragging ? joystickOffset : lastJoystickDirection
         let angle = atan2(Double(direction.height), Double(direction.width))
         
+        // The drawn silhouette extends ~6 screen points past cachedVisualRadius (the
+        // cell contour). Without that offset the arrow's own box overlapped the rim,
+        // which read as "arrow position is off" - retail parks it just clear of the cell.
+        let contourWorld = 6.0 / max(0.01, zoomLevel)
         var extent: CGFloat = 0
         for cell in playerCells {
             let dx = cell.position.x - playerCenter.x
             let dy = cell.position.y - playerCenter.y
-            extent = max(extent, sqrt(dx * dx + dy * dy) + cell.cachedVisualRadius)
+            extent = max(extent, sqrt(dx * dx + dy * dy) + cell.cachedVisualRadius + contourWorld)
         }
         
         let playerScreenCenter = CGPoint(
