@@ -4933,11 +4933,16 @@ struct ContentView: View {
                                     joystickBasePosition = value.startLocation
                                     joystickIsDragging = true
                                 }
-                                // Retail `ControlsWidget` (`0x1000ebc84` / `0x1000e2b1c`): base stays anchored where
-                                // `touchesBegan` placed it (never chases finger on drag).
+                                // `ControlsWidget::followJoystickToPoint:factor:` (`0x1000ec4a8`): base follows once touch exceeds maxRadius.
                                 let s = OriginalGameplay.uiScale(for: geometry.size)
                                 let maxDistance = OriginalGameplay.joystickMetrics(for: geometry.size, uiScale: s).maxRadius
-                                let basePos = joystickBasePosition ?? value.startLocation
+                                var basePos = joystickBasePosition ?? value.startLocation
+                                basePos = AgarJoystickInput.followJoystick(
+                                    currentCenter: basePos,
+                                    touchPoint: value.location,
+                                    totalRadius: maxDistance
+                                )
+                                joystickBasePosition = basePos
                                 let dx = value.location.x - basePos.x
                                 let dy = value.location.y - basePos.y
                                 let clampedDist = sqrt(dx * dx + dy * dy)
@@ -4978,15 +4983,14 @@ struct ContentView: View {
                     if showArrow && lastJoystickDirection != .zero {
                         PlayerArrow(geometry: geometry, joystickIsDragging: joystickIsDragging, joystickOffset: joystickOffset, lastJoystickDirection: lastJoystickDirection, playerCells: playerCells, playerCenter: playerCenter, cameraCenter: smoothedPlayerPosition, zoomLevel: $zoomLevel)
                     }
-                    // Retail `ControlsWidget createJoystick` adds the JoystickView
-                    // as a permanent child; it rests at the default lower-left spot
-                    // and only follows the finger once a touch begins.
-                    JoystickView(
-                        joystickOffset: $joystickOffset,
-                        joystickBasePosition: $joystickBasePosition,
-                        uiScale: OriginalGameplay.uiScale(for: geometry.size),
-                        viewportSize: geometry.size
-                    )
+                    if joystickIsDragging, joystickBasePosition != nil {
+                        JoystickView(
+                            joystickOffset: $joystickOffset,
+                            joystickBasePosition: $joystickBasePosition,
+                            uiScale: OriginalGameplay.uiScale(for: geometry.size),
+                            viewportSize: geometry.size
+                        )
+                    }
                 }
                 
                 // MARK: - UI OVERLAY (Score, Pause, FPS)
@@ -5194,6 +5198,7 @@ struct ContentView: View {
                         .onChange(of: allowPlayerTeaming) { enabled in
                             if !enabled { resetPlayerTeammateState() }
                         }
+                        .scaleEffect(min(1.6, max(1.0, OriginalGameplay.uiScale(for: geometry.size) * 0.65)))
                         .offset(modMenuPanelOffset)
                         .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                         .zIndex(100)
@@ -12198,6 +12203,7 @@ private final class ImmediateTouchView: UIView {
     var onDown: (() -> Void)?
     var onUp: (() -> Void)?
     private var isPressTracking = false
+    private weak var activeTouch: UITouch?
     
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         let radius = min(bounds.width, bounds.height) / 2
@@ -12208,24 +12214,39 @@ private final class ImmediateTouchView: UIView {
     
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        guard !isPressTracking else { return }
+        if isPressTracking {
+            finishPress()
+        }
+        activeTouch = touches.first
         isPressTracking = true
         onDown?()
     }
     
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        finishPress()
+        if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
+            finishPress()
+        }
     }
     
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        finishPress()
+        if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
+            finishPress()
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            finishPress()
+        }
     }
     
     private func finishPress() {
         guard isPressTracking else { return }
         isPressTracking = false
+        activeTouch = nil
         onUp?()
     }
 }
@@ -12263,6 +12284,7 @@ struct ActionButtonsHUD: View, Equatable {
     let onFeedDown: () -> Void
     let onFeedUp: () -> Void
 
+    @State private var splitPressed = false
     @State private var macroPressed = false
     @State private var feedPressed = false
     @State private var feedSequencePlayID = 0
@@ -12288,37 +12310,67 @@ struct ActionButtonsHUD: View, Equatable {
             let ccbName: String = controlLayout == 0 ? "Controls-Left.ccbi" : (controlLayout == 1 ? "Controls-Sides.ccbi" : "Controls-Right.ccbi")
             let macroX: CGFloat = {
                 if controlLayout == 0 {
-                    return leadInset + sceneW * 0.137 + buttonSide * 1.18
+                    return leadInset + sceneW * 0.137 + buttonSide * 1.05
                 } else if controlLayout == 1 {
-                    return leadInset + sceneW * 0.92 - buttonSide * 1.18
+                    return leadInset + sceneW * 0.92 - buttonSide * 1.15
                 } else {
-                    return leadInset + sceneW * 0.863 - buttonSide * 1.18
+                    return leadInset + sceneW * 0.863 - buttonSide * 1.05
                 }
             }()
             let shootCenterY = geometry.size.height - 40.0 * s
+            let macroCenterY = shootCenterY - buttonSide * 1.10
             let splitHitOverlay = AnyView(
-                ImmediatePressSurface(onDown: { if canSplit { onSplit() } }, onUp: {})
-                    .frame(width: buttonSide, height: buttonSide)
-                    .allowsHitTesting(canSplit)
-                    .accessibilityLabel("Split cell")
-                    .accessibilityIdentifier("hud.split")
-                    .accessibilityAddTraits(.isButton)
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(splitPressed ? 0.35 : 0.0))
+                        .frame(width: buttonSide * 0.92, height: buttonSide * 0.92)
+                        .allowsHitTesting(false)
+                    ImmediatePressSurface(
+                        onDown: {
+                            if canSplit {
+                                splitPressed = true
+                            }
+                        },
+                        onUp: {
+                            let wasPressed = splitPressed
+                            splitPressed = false
+                            if wasPressed && canSplit {
+                                onSplit()
+                            }
+                        }
+                    )
+                }
+                .frame(width: buttonSide, height: buttonSide)
+                .scaleEffect(splitPressed ? 1.06 : 1.0)
+                .allowsHitTesting(canSplit)
+                .accessibilityLabel("Split cell")
+                .accessibilityIdentifier("hud.split")
+                .accessibilityAddTraits(.isButton)
             )
 
             let shootHitOverlay = AnyView(
-                ImmediatePressSurface(
-                    onDown: {
-                        feedPressed = true
-                        feedSequencePlayID += 1
-                        onFeedDown()
-                    },
-                    onUp: {
-                        feedPressed = false
-                        feedSequencePlayID += 1
-                        onFeedUp()
+                ZStack {
+                    if isFeedingHeld || feedPressed {
+                        Circle()
+                            .stroke(Color.white.opacity(isFeedingHeld ? 0.65 : 0.35), lineWidth: max(2, 3 * s))
+                            .frame(width: buttonSide * 0.94, height: buttonSide * 0.94)
+                            .allowsHitTesting(false)
                     }
-                )
+                    ImmediatePressSurface(
+                        onDown: {
+                            feedPressed = true
+                            feedSequencePlayID += 1
+                            onFeedDown()
+                        },
+                        onUp: {
+                            feedPressed = false
+                            feedSequencePlayID += 1
+                            onFeedUp()
+                        }
+                    )
+                }
                 .frame(width: buttonSide, height: buttonSide)
+                .scaleEffect(isFeedingHeld ? feedButtonScale : (feedPressed ? 1.04 : 1.0))
                 .allowsHitTesting(canFeed)
                 .accessibilityLabel("Eject mass")
                 .accessibilityIdentifier("hud.feed")
@@ -12327,10 +12379,10 @@ struct ActionButtonsHUD: View, Equatable {
 
             let controlsCtx = CCBIBindingContext(
                 opacityOverrides: [
-                    "_splitButton": canSplit ? 1.0 : 0.50,
-                    "_alternativeSplitButton": canSplit ? 1.0 : 0.50,
-                    "_shootButton": canFeed ? (feedPressed ? 0.60 : 1.0) : 0.50,
-                    "_alternativeShootButton": canFeed ? (feedPressed ? 0.60 : 1.0) : 0.50
+                    "_splitButton": canSplit ? (splitPressed ? 0.65 : 1.0) : 0.50,
+                    "_alternativeSplitButton": canSplit ? (splitPressed ? 0.65 : 1.0) : 0.50,
+                    "_shootButton": canFeed ? ((feedPressed || isFeedingHeld) ? 0.60 : 1.0) : 0.50,
+                    "_alternativeShootButton": canFeed ? ((feedPressed || isFeedingHeld) ? 0.60 : 1.0) : 0.50
                 ],
                 activeSequenceName: isFeedingHeld ? "Fill" : "Default Timeline",
                 sequencePlayID: feedSequencePlayID,
@@ -12362,7 +12414,7 @@ struct ActionButtonsHUD: View, Equatable {
                     )
                     .opacity(canFeed ? (macroPressed ? 0.55 : 1.0) : 0.45)
                     .allowsHitTesting(canFeed)
-                    .position(x: macroX, y: shootCenterY)
+                    .position(x: macroX, y: macroCenterY)
                     .accessibilityLabel("Fast eject")
                     .accessibilityIdentifier("hud.macro")
                     .accessibilityAddTraits(.isButton)
@@ -12452,15 +12504,11 @@ struct EmojiWidgetHUD: View, Equatable {
             let sceneH = max(1, geometry.size.height - topInset)
             let seqName: String? = isOpen ? "enter" : (toggleSeqID > 0 ? "leave" : "Default Timeline")
 
-            // EmojiWidget.ccbi's selector is a 49.21pt-wide floating list under the
-            // speech-bubble button. The CCBI sequence only translates the bare list, so
-            // draw its frosted panel here; otherwise the emote faces float on the arena
-            // with no frame and read as clipped at the screen edge.
-            let selectorSide = btnSide * 0.62
-            let panelWidth = btnSide * 1.256
-            let panelHeight = selectorSide * CGFloat(emotes.count) + 12 * s
+            let selectorSide = btnSide * 0.66
+            let panelWidth = btnSide * 1.15
+            let panelHeight = selectorSide * CGFloat(emotes.count) + 10 * s
             let selectorList = AnyView(
-                VStack(spacing: 2 * s) {
+                VStack(spacing: 4 * s) {
                     ForEach(emotes, id: \.self) { asset in
                         Button(action: { onSelect(asset) }) {
                             Image(asset)
@@ -12475,16 +12523,8 @@ struct EmojiWidgetHUD: View, Equatable {
                         .accessibilityIdentifier("hud.emote.\(asset)")
                     }
                 }
+                .padding(.vertical, 5 * s)
                 .frame(width: panelWidth, height: panelHeight)
-                .background(
-                    MCFSFrame(name: "MCFS_leaderboard_content_float")
-                        .clipShape(RoundedRectangle(cornerRadius: 9 * s))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9 * s)
-                        .stroke(Color.black.opacity(0.10), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.16), radius: 3 * s, y: 1.5 * s)
             )
 
             CCBISceneView(
@@ -14213,12 +14253,12 @@ struct PlayerArrow: View {
         // (47x42 px @2x) hangs outward from that tip.
         let arrowW = 23.5 * s
         let arrowH = 21.0 * s
-        let tipOffset = min(extent * zoomLevel, geometry.size.height * 0.44)
+        let tipOffset = min(extent * zoomLevel, geometry.size.height * 0.44) + 5.0 * s
         let rawOffset = tipOffset + arrowW * 0.5
         let rawX = playerScreenCenter.x + (rawOffset * CGFloat(cos(angle)))
         let rawY = playerScreenCenter.y + (rawOffset * CGFloat(sin(angle)))
         
-        let padding: CGFloat = 32 * s
+        let padding: CGFloat = 16 * s
         let minX = padding + geometry.safeAreaInsets.leading
         let maxX = geometry.size.width - padding - geometry.safeAreaInsets.trailing
         let minY = padding + geometry.safeAreaInsets.top

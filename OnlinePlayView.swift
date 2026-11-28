@@ -75,6 +75,15 @@ struct ServerBrowserView: View {
     @State private var showHostSetup = false
     @State private var manualAddress: String = UserDefaults.standard.string(forKey: "macro.lastServerHost") ?? ""
     @AppStorage("macro.partyCode") private var partyCode: String = ""
+    @State private var selectedRegion: String = "North America"
+    @State private var selectedMode: String = "FFA / Classic"
+
+    private let regions = ["North America", "Europe", "East Asia", "LAN / Local"]
+    private let gameModes = [
+        ("FFA / Classic", "RushButton.ccbi", "Free-for-all arena"),
+        ("Battle Royale", "BattleRoyaleButton.ccbi", "Shrinking zone survival"),
+        ("Party / Teams", "ClassicButton.ccbi", "Play with party code")
+    ]
 
     init(playerName: String,
          onJoin: @escaping (DiscoveredServer) -> Void,
@@ -91,59 +100,148 @@ struct ServerBrowserView: View {
 
     // Body split into helper views so the Swift type-checker stays fast.
     var body: some View {
-        ZStack {
-            Image("background-ipadpro-hd").resizable().scaledToFill().edgesIgnoringSafeArea(.all)
+        GeometryReader { geo in
+            let s = OriginalGameplay.uiScale(for: geo.size)
+            let sideInset = max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing)
+            let cardW = min(max(340, geo.size.width * 0.56), 540 * (s > 1.8 ? 1.15 : 1.0))
 
-            VStack(spacing: 18) {
-                Image("title").resizable().scaledToFit().frame(width: 260).padding(.top, 60)
-
-                Text("PLAY ONLINE")
-                    .font(.custom("UbuntuSans-Bold", size: 28))
-                    .foregroundColor(.white)
-
-                if !partyCode.isEmpty {
-                    Text("Party \(partyCode) - party members who join the same server play together")
-                        .font(.custom("UbuntuSans-Bold", size: 13))
-                        .foregroundColor(.white.opacity(0.85))
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Color.orange.opacity(0.55).cornerRadius(10))
+            ZStack(alignment: .top) {
+                Color(white: 0.96).edgesIgnoringSafeArea(.all)
+                if let bgImg = CCBIAtlasStore.shared.sprite(for: OriginalGameplay.menuBackgroundSpritePath(for: geo.size))?.image {
+                    Image(uiImage: bgImg)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .opacity(0.32)
+                        .edgesIgnoringSafeArea(.all)
                 }
 
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 18) {
-                        serverListCard
-                        NearbyGamesCard(nearby: nearby,
-                                        onJoin: { joinNearby($0) },
-                                        onHost: { showHostSetup = true })
-                        manualJoinCard
+                VStack(spacing: 0) {
+                    // Authentic GenericHeader.ccbi top bar with _backButton
+                    ZStack {
+                        CCBISceneView(
+                            ccbFile: "GenericHeader.ccbi",
+                            context: CCBIBindingContext(
+                                actions: ["backButtonCallback": onBack],
+                                designScaleModifier: { _ in s }
+                            )
+                        )
+                        .frame(height: 44 * s)
+
+                        Text("Play Online")
+                            .font(.custom("Ubuntu-Bold", size: 19 * min(s, 1.8)))
+                            .foregroundColor(Color(hex: 0x333333))
+
+                        HStack {
+                            Button(action: onBack) {
+                                Color.clear.frame(width: 48 * s, height: 44 * s)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("online.close")
+                            .accessibilityLabel("Back")
+                            Spacer()
+                        }
+                    }
+                    .frame(height: 44 * s)
+                    .padding(.horizontal, sideInset)
+
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 14 * min(s, 1.5)) {
+                            // Region + Mode bar
+                            regionAndModeBar(cardW: cardW, scale: min(s, 1.5))
+
+                            if !partyCode.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "person.2.fill")
+                                        .foregroundColor(.white)
+                                    Text("Party \(partyCode) — party members who join the same server play together")
+                                        .font(.custom("Ubuntu-Bold", size: 13 * min(s, 1.35)))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .frame(width: cardW)
+                                .background(MCFSFrame(name: "mcfs-orange"))
+                            }
+
+                            serverListCard(width: cardW, scale: min(s, 1.45))
+                            NearbyGamesCard(nearby: nearby,
+                                            onJoin: { joinNearby($0) },
+                                            onHost: { showHostSetup = true })
+                            manualJoinCard(width: cardW, scale: min(s, 1.45))
+                        }
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity)
                     }
                 }
 
-                Spacer()
-
-                Button(action: onBack) {
-                    Text("Back")
-                        .font(.title3).fontWeight(.bold)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 36).padding(.vertical, 12)
-                        .background(Color.black.opacity(0.45)).cornerRadius(18)
+                if showHostSetup {
+                    NearbyHostSetupView(playerName: playerName,
+                                        onStart: { name, settings in
+                                            showHostSetup = false
+                                            startHosting(name: name, settings: settings)
+                                        },
+                                        onCancel: { showHostSetup = false })
+                        .zIndex(500)
                 }
-                .accessibilityIdentifier("online.close")
-                .padding(.bottom, 40)
-            }
-
-            if showHostSetup {
-                NearbyHostSetupView(playerName: playerName,
-                                    onStart: { name, settings in
-                                        showHostSetup = false
-                                        startHosting(name: name, settings: settings)
-                                    },
-                                    onCancel: { showHostSetup = false })
-                    .zIndex(500)
             }
         }
         .onAppear { discovery.startAutoScan(); nearby.start() }
         .onDisappear { discovery.stopAutoScan(); nearby.stop() }
+    }
+
+    private func regionAndModeBar(cardW: CGFloat, scale: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("Game Mode")
+                    .font(.custom("Ubuntu-Bold", size: 15 * scale))
+                    .foregroundColor(Color(hex: 0x333333))
+                Spacer()
+                Menu {
+                    ForEach(regions, id: \.self) { region in
+                        Button(region) { selectedRegion = region }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "globe")
+                        Text(selectedRegion)
+                        Image(systemName: "chevron.down")
+                    }
+                    .font(.custom("Ubuntu-Bold", size: 12 * scale))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(MCFSFrame(name: "mcfs-blue"))
+                }
+            }
+
+            HStack(spacing: 10) {
+                ForEach(gameModes, id: \.0) { mode in
+                    let isSelected = selectedMode == mode.0
+                    Button(action: {
+                        SoundManager.shared.play(.menuClick)
+                        selectedMode = mode.0
+                    }) {
+                        VStack(spacing: 4) {
+                            Text(mode.0)
+                                .font(.custom("Ubuntu-Bold", size: 13 * scale))
+                                .foregroundColor(isSelected ? .white : Color(hex: 0x333333))
+                            Text(mode.2)
+                                .font(.custom("Ubuntu-Medium", size: 10 * scale))
+                                .foregroundColor(isSelected ? .white.opacity(0.9) : Color(hex: 0x666666))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 6)
+                        .background(MCFSFrame(name: isSelected ? "mcfs-green" : "mcfs-gray"))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: cardW)
+        .background(MCFSFrame(name: "mcfs-white"))
     }
 
     // MARK: nearby (MultipeerConnectivity) flows
@@ -162,44 +260,44 @@ struct ServerBrowserView: View {
                                    host: host))
     }
 
-    private var serverListCard: some View {
+    private func serverListCard(width: CGFloat, scale: CGFloat) -> some View {
         VStack(spacing: 10) {
             HStack {
-                Text(discovery.scanning && discovery.servers.isEmpty ? "Searching your network…" : "Servers on your network")
-                    .font(.custom("UbuntuSans-Bold", size: 16))
-                    .foregroundColor(.white.opacity(0.9))
+                Text(discovery.scanning && discovery.servers.isEmpty ? "Searching your network…" : "Servers on your network (\(selectedMode))")
+                    .font(.custom("Ubuntu-Bold", size: 15 * scale))
+                    .foregroundColor(Color(hex: 0x333333))
                 Spacer()
                 Button(action: { discovery.scan() }) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.custom("OpenSans-Bold", size: 16))
+                        .font(.custom("OpenSans-Bold", size: 15 * scale))
                         .foregroundColor(.white)
                         .padding(8)
-                        .background(Color.blue.clipShape(Circle()))
+                        .background(MCFSFrame(name: "mcfs-blue"))
                 }
             }
             if discovery.servers.isEmpty {
                 Text(discovery.scanning ? "…" : "No servers found yet.\nStart one on your computer:  swift run macro-server")
-                    .font(.custom("UbuntuSans-Bold", size: 14))
-                    .foregroundColor(.white.opacity(0.7))
+                    .font(.custom("Ubuntu-Medium", size: 13 * scale))
+                    .foregroundColor(Color(hex: 0x666666))
                     .multilineTextAlignment(.center)
-                    .padding(.vertical, 22)
+                    .padding(.vertical, 18)
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(discovery.servers) { server in
-                            serverRow(server)
+                            serverRow(server, scale: scale)
                         }
                     }
                 }
-                .frame(maxHeight: 260)
+                .frame(maxHeight: 240)
             }
         }
-        .padding(16)
-        .frame(width: 340)
-        .background(Color.black.opacity(0.3).cornerRadius(16))
+        .padding(14)
+        .frame(width: width)
+        .background(MCFSFrame(name: "mcfs-white"))
     }
 
-    private func serverRow(_ server: DiscoveredServer) -> some View {
+    private func serverRow(_ server: DiscoveredServer, scale: CGFloat) -> some View {
         Button(action: {
             UserDefaults.standard.set(server.host, forKey: "macro.lastServerHost")
             onJoin(server)
@@ -207,49 +305,49 @@ struct ServerBrowserView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.info.name)
-                        .font(.custom("UbuntuSans-Bold", size: 18))
-                        .foregroundColor(.white)
+                        .font(.custom("Ubuntu-Bold", size: 16 * scale))
+                        .foregroundColor(Color(hex: 0x222222))
                     Text("\(server.host)  ·  \(server.info.players)/\(server.info.maxPlayers) players  ·  \(server.info.bots) bots")
-                        .font(.custom("UbuntuSans-Bold", size: 13))
-                        .foregroundColor(.white.opacity(0.7))
+                        .font(.custom("Ubuntu-Medium", size: 12 * scale))
+                        .foregroundColor(Color(hex: 0x666666))
                 }
                 Spacer()
                 Text("JOIN")
-                    .font(.custom("UbuntuSans-Bold", size: 16))
+                    .font(.custom("Ubuntu-Bold", size: 14 * scale))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 18).padding(.vertical, 8)
-                    .background(Color.blue.cornerRadius(10))
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(MCFSFrame(name: "mcfs-green"))
             }
-            .padding(12)
-            .background(Color.black.opacity(0.35).cornerRadius(12))
+            .padding(10)
+            .background(MCFSFrame(name: "mcfs-gray"))
         }
     }
 
-    private var manualJoinCard: some View {
+    private func manualJoinCard(width: CGFloat, scale: CGFloat) -> some View {
         VStack(spacing: 8) {
-            Text("Or join by address")
-                .font(.custom("UbuntuSans-Bold", size: 14))
-                .foregroundColor(.white.opacity(0.8))
+            Text("Custom Server (IP : Port)")
+                .font(.custom("Ubuntu-Bold", size: 14 * scale))
+                .foregroundColor(Color(hex: 0x333333))
             HStack {
                 TextField("192.168.1.20:34567", text: $manualAddress)
                     .keyboardType(.numbersAndPunctuation)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .padding(10)
-                    .background(Color.white.opacity(0.85).cornerRadius(8))
-                    .frame(width: 210)
+                    .background(MCFSFrame(name: "mcfs-gray"))
+                    .frame(maxWidth: .infinity)
                 Button(action: joinManual) {
-                    Text("JOIN")
-                        .font(.custom("UbuntuSans-Bold", size: 16))
+                    Text("Connect")
+                        .font(.custom("Ubuntu-Bold", size: 14 * scale))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 18).padding(.vertical, 10)
-                        .background(Color.blue.cornerRadius(10))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(MCFSFrame(name: "mcfs-green"))
                 }
             }
         }
         .padding(14)
-        .frame(width: 340)
-        .background(Color.black.opacity(0.3).cornerRadius(16))
+        .frame(width: width)
+        .background(MCFSFrame(name: "mcfs-white"))
     }
 
     private func joinManual() {
@@ -609,7 +707,13 @@ struct OnlineGameView: View {
                 }
                 let s = OriginalGameplay.uiScale(for: geometry.size)
                 let maxDistance: CGFloat = 30.375 * s
-                let basePos = joystickBasePosition ?? value.startLocation
+                var basePos = joystickBasePosition ?? value.startLocation
+                basePos = AgarJoystickInput.followJoystick(
+                    currentCenter: basePos,
+                    touchPoint: value.location,
+                    totalRadius: maxDistance
+                )
+                joystickBasePosition = basePos
                 let dx = value.location.x - basePos.x
                 let dy = value.location.y - basePos.y
                 let clampedDist = sqrt(dx * dx + dy * dy)
@@ -659,8 +763,8 @@ struct OnlineGameView: View {
                         playerCells: playerCells, playerCenter: playerCenter,
                         cameraCenter: smoothedPlayerPosition, zoomLevel: $zoomLevel)
         }
-        if joystickIsDragging {
-            JoystickView(joystickOffset: $joystickOffset, joystickBasePosition: $joystickBasePosition, uiScale: OriginalGameplay.uiScale(for: geometry.size))
+        if joystickIsDragging, joystickBasePosition != nil {
+            JoystickView(joystickOffset: $joystickOffset, joystickBasePosition: $joystickBasePosition, uiScale: OriginalGameplay.uiScale(for: geometry.size), viewportSize: geometry.size)
         }
     }
 
@@ -776,6 +880,7 @@ struct OnlineGameView: View {
             },
             onHeaderDragEnded: { lastModMenuPanelOffset = modMenuPanelOffset }
         )
+        .scaleEffect(min(1.6, max(1.0, OriginalGameplay.uiScale(for: geometry.size) * 0.65)))
         .offset(modMenuPanelOffset)
         .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         .zIndex(100)
