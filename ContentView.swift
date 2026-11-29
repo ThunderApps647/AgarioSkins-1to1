@@ -2051,10 +2051,14 @@ final class ArenaStarTokenStore {
     var collected = 0
     private var seeded = false
 
-    func ensureSeeded(worldSize: CGFloat, count: Int = 8) {
+    /// Retail scatters arena tokens by density, not as a fixed handful: eight stars
+    /// across the 7905-unit offline arena left roughly one inside a phone camera,
+    /// which is why they were effectively invisible.
+    func ensureSeeded(worldSize: CGFloat, count: Int? = nil) {
         guard !seeded else { return }
         seeded = true
-        for _ in 0..<count { tokens.append(StarToken(position: randomPoint(worldSize: worldSize))) }
+        let wanted = count ?? max(12, min(400, Int((worldSize * worldSize) / 490_000.0)))
+        for _ in 0..<wanted { tokens.append(StarToken(position: randomPoint(worldSize: worldSize))) }
     }
 
     func respawn(worldSize: CGFloat) {
@@ -2068,7 +2072,7 @@ final class ArenaStarTokenStore {
     }
 
     private func randomPoint(worldSize: CGFloat) -> CGPoint {
-        let inset = worldSize * 0.18
+        let inset = worldSize * 0.10
         let span = max(1, worldSize - inset * 2)
         return CGPoint(x: inset + CGFloat.random(in: 0...span),
                        y: inset + CGFloat.random(in: 0...span))
@@ -10949,7 +10953,7 @@ struct ContentView: View {
             for (starIdx, star) in ArenaStarTokenStore.shared.tokens.enumerated() {
                 var eaterID: UUID? = nil
                 for cell in playerCells {
-                    let eatDistance = max(0, cell.cachedVisualRadius + star.radius * 0.25)
+                    let eatDistance = max(0, cell.radius + star.radius * 0.25)
                     let dx = cell.position.x - star.position.x
                     let dy = cell.position.y - star.position.y
                     if dx * dx + dy * dy < eatDistance * eatDistance {
@@ -12074,14 +12078,12 @@ private struct StrokedHUDText: View {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
         let w = strokeWidth
+        // Retail HUD/leaderboard labels use a CCLabelTTF *shadow* (offset straight
+        // down), not a symmetric outline: the old 8-direction ring thickened the
+        // glyphs evenly and read as over-contrasted.
         return ZStack {
-            ForEach(0..<8, id: \.self) { i in
-                let angle = CGFloat(i) * .pi / 4
-                base.foregroundColor(strokeColor)
-                    .offset(x: cos(angle) * w, y: sin(angle) * w)
-            }
-            // Soft shadow under the fill (retail keeps it subtle).
-            base.foregroundColor(strokeColor.opacity(0.55)).offset(y: w * 1.15)
+            base.foregroundColor(strokeColor.opacity(0.55)).offset(y: w * 1.5)
+            base.foregroundColor(strokeColor.opacity(0.35)).offset(y: w * 0.75)
             base.foregroundColor(fill)
         }
     }
@@ -12126,7 +12128,10 @@ struct LeaderboardHUDButton: View {
     private var iconInset: CGFloat { (collapsedSide - iconSize) / 2 }
     private var iconTextGap: CGFloat { 8 * uiScale }
     private var separatorHeight: CGFloat { max(1.5, 1.5 * uiScale) }
-    private var headerBottom: CGFloat { collapsedSide - 3 * uiScale }
+    /// LeaderboardWidget.ccbi: _playersListNode sits at y = 43.856, so the header band
+    /// (toggle box + separator) is 43.856 design pt tall, not 39.17 - 3.
+    private var headerTotal: CGFloat { 43.856 * uiScale }
+    private var headerBottom: CGFloat { headerTotal - separatorHeight }
     private var rowFontSize: CGFloat { 14 * uiScale }
     private var rowSlot: CGFloat { 20 * uiScale }
     private var rowsVerticalMargin: CGFloat { 5 * uiScale }
@@ -12157,7 +12162,7 @@ struct LeaderboardHUDButton: View {
         return max(widgetDesignWidth, iconInset + iconSize + iconTextGap + labelWidth + iconInset * 0.7)
     }
     private var expandedHeight: CGFloat {
-        headerBottom + separatorHeight + rowsVerticalMargin * 2 + rowsBottomPadding
+        headerTotal + rowsVerticalMargin * 2 + rowsBottomPadding
             + rowSlot * CGFloat(max(rows.count, 1))
     }
     private var currentWidth: CGFloat { expandedH ? expandedWidth : collapsedSide }
@@ -12178,7 +12183,7 @@ struct LeaderboardHUDButton: View {
             if expandedV {
                 VStack(spacing: 0) {
                     hudSlice("FramedSprites/Bundle/MCFS_leaderboard_expanded_float.plist", fallback: "mcfs-leaderboard-expanded")
-                        .frame(height: headerBottom + separatorHeight)
+                        .frame(height: headerTotal)
                     hudSlice("FramedSprites/Bundle/MCFS_leaderboard_content_float.plist", fallback: "mcfs-leaderboard-content-float")
                 }
             } else {
@@ -12287,7 +12292,7 @@ struct LeaderboardHUDButton: View {
                 }
             }
         }
-        .padding(.top, headerBottom + separatorHeight + rowsVerticalMargin)
+        .padding(.top, headerTotal + rowsVerticalMargin)
         .padding(.bottom, rowsBottomPadding)
         .transaction { $0.animation = nil }
     }
@@ -12693,19 +12698,17 @@ struct EmojiWidgetHUD: View, Equatable {
             // (FramedSprites/Bundle/MCFS_leaderboard_content_float.plist) sized
             // 100% x 150% of _selectorArea. Retail ships exactly two free
             // emotes (emoji_flash_tongue / emoji_scared), stacked 40pt apart.
-            let selectorSide = btnSide * 0.92
+            // Retail emote cell = one 39.17 design-pt toggle box; the list clips it.
+            let selectorSide = btnSide
             let panelWidth = btnSide
-            // Retail stacks the emote cells flush (the list clips, it does not float):
-            // any extra padding reads as a dead gap under the toggle button.
-            let panelGap = 1 * s
-            let panelPad = 2 * s
-            let naturalHeight = selectorSide * CGFloat(emotes.count) + panelGap * CGFloat(max(0, emotes.count - 1)) + panelPad * 2
-            // EmojiWidget.ccbi: the outer MCClippingNode is 80% of the 45-design-pt
-            // _selectorArea, i.e. a 36 design-pt viewport, and _selectorFrame is the
-            // 150% (67.5 pt) 9-slice hanging below it — the frame is clipped, the
-            // list is not grown. Overriding _selectorArea's height (what this used to
-            // do) pushed the panel away from the button and left the dead gap.
-            let panelHeight = min(naturalHeight, 0.8 * 45.0 * s)
+            let panelGap: CGFloat = 0
+            let panelPad: CGFloat = 0
+            // EmojiWidget.ccbi: _selectorArea sits at y = 33.75 under the widget top,
+            // i.e. 5.4 pt ABOVE the toggle's bottom edge, and its parent MCClippingNode
+            // is 80% of the 45-pt area -> a 36-pt viewport. Drawing the list at
+            // _selector (y = +5 inside the area) instead of at the area is what left
+            // the dead gap under the button.
+            let panelHeight = 0.8 * 45.0 * s
             let panelFrame: AnyView = {
                 if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
                     let pair = mcfs.uiImageAndInsets(forUIScale: s)
@@ -12730,15 +12733,29 @@ struct EmojiWidgetHUD: View, Equatable {
                         VStack(spacing: panelGap) {
                             ForEach(emotes, id: \.self) { asset in
                                 Button(action: { onSelect(asset) }) {
-                                    ZStack {
+                                    // Retail cell: an MCClippingNode at 86.5% height holding the
+                                    // icon, plus a second 13.5% band at the bottom carrying the
+                                    // cell's drop shadow. Drawing one flat tile (what this did)
+                                    // is why the frames read as off.
+                                    ZStack(alignment: .top) {
                                         itemFrame
                                         Image(asset)
                                             .resizable()
                                             .scaledToFit()
-                                            .frame(width: selectorSide * 0.80, height: selectorSide * 0.80)
+                                            .frame(width: selectorSide * 0.72, height: selectorSide * 0.72)
                                             .clipShape(Circle())
+                                            .frame(width: selectorSide, height: selectorSide * 0.865)
+                                        LinearGradient(
+                                            colors: [Color.black.opacity(0.0), Color.black.opacity(0.22)],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                        .frame(width: selectorSide, height: selectorSide * 0.135)
+                                        .frame(maxHeight: .infinity, alignment: .bottom)
+                                        .allowsHitTesting(false)
                                     }
                                     .frame(width: selectorSide, height: selectorSide)
+                                    .clipShape(RoundedRectangle(cornerRadius: selectorSide * 0.12, style: .continuous))
                                     .opacity(isOnCooldown ? 0.45 : 1.0)
                                 }
                                 .buttonStyle(CCBIMenuItemButtonStyle())
@@ -12759,10 +12776,12 @@ struct EmojiWidgetHUD: View, Equatable {
                 ccbFile: "EmojiWidget.ccbi",
                 context: CCBIBindingContext(
                     actions: ["onToggle": onToggle],
-                    visibilityOverrides: ["_selectorFrame": false],
                     activeSequenceName: seqName,
                     sequencePlayID: toggleSeqID,
-                    slotViews: ["_selector": selectorList],
+                    // The panel is anchored to _selectorArea (y = 33.75), not to
+                    // _selector (y = 38.75 inside it), which removes the 5.4 pt gap.
+                    visibilityOverrides: ["_selectorFrame": false, "_selector": false],
+                    slotViews: ["_selectorArea": selectorList],
                     designScaleModifier: { _ in s }
                 )
             )

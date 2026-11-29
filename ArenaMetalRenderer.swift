@@ -1050,14 +1050,18 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // Retail's untextured contour is a thin ring: 3 pt of border around the
                 // body, not the 6 pt outline plus 3 pt translucent band that still read
                 // as an extra border on non-skin cells.
-                // drawOutlineWithVertices / drawFillingWithVertices use *world* offsets:
-                // the outline is (r + 10), the body fill (r + 5), and the opaque core
-                // (r - 10) in the same colour. A screen-space rim made every cell look
-                // identically thick at every zoom level, and the (r - 3 pt) core left a
-                // second inner ring that read like an ejected-mass border.
-                let borderOff: Float = 10.0
-                let bodyOff: Float = 5.0
-                let innerScale: Float = 1.0
+                // The contour is the cell's *outer* edge: it is drawn at the collision
+                // radius and the body is inset by the rim. drawOutlineWithVertices grows
+                // the contour by (r*zoom + 10)/(r*zoom), i.e. ten screen points, but a
+                // flat ten-point rim on a freshly spawned cell (r ~ 16-25) is half its
+                // radius, which read as the border "changing thickness" between bots.
+                // Cap it at 12% of the radius so every cell shows the same 10 pt rim.
+                let rimWorld: Float = min(10.0 / max(0.01, ptZoom), baseRadius * 0.12)
+                let borderOff: Float = 0.0
+                let bodyOff: Float = -rimWorld
+                // drawFillingWithVertices paints the opaque core at the same inset as
+                // the body; at scale 1.0 it would paint straight over the rim again.
+                let innerScale: Float = max(0.0, 1.0 - rimWorld / max(0.001, baseRadius))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1121,7 +1125,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         // The extra (r+10)/(r+5) outline rings are only for untextured
                         // bodies, so a skinned cell must not grow a second halo (retail
                         // capture shows the skin edge itself as the outer border).
-                        let cellBorderOff = skinTex == nil ? borderOff : 0
+                        let cellBorderOff = borderOff
                         if c.deformedVertices.count >= 8 {
                             appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,
