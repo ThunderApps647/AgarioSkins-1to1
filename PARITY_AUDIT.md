@@ -146,6 +146,43 @@ Still failing: the Skins and Potions screens at 0.82/0.85 with MAE 41-44 are the
 composition versus retail's `MenuShopSkins`.ccbi` + `MenuShopSkinsNode.ccbi` + `PotionSlot.ccbi`
 artwork; that port is the next step and is not done.
 
+## 4d. Skins/Potions - the app already renders retail's CCBI art; the gate cannot measure it
+
+The port asked for in §4c turns out to be unnecessary, and the gate is the thing that is incomplete:
+
+- The app's Skins modal renders `MenuShopSkins.ccbi` + `MenuShopSkinsTab_26.2.0.ccbi` +
+  `MenuShopSkinsNode.ccbi`, all bundled byte-for-byte from retail (1282 / 1388 / 2548 bytes,
+  identical to `original_ipa`).
+- The app's Potions modal renders `MenuMysteryPotions.ccbi` (1566 B) + four `PotionSlot.ccbi`
+  (7084 B), also byte-identical to retail.
+- `_tabsNode` and `_tableNode` in `MenuShopSkins.ccbi` are **empty `CCNodeRGBA` containers** with no
+  art of their own (dumped with `scripts/dump_ccbi_node.py`), so retail's C++ fills them at runtime —
+  which is exactly what the app does with the retail sub-CCBIs.
+
+So the remaining SSIM gap on these two screens is reference-side: `ccbi_render_reference.py` hides
+`_tabsNode`/`_tableNode` entirely and drew 3 `PotionSlot` frames instead of 4.
+
+Attempted fix and measured result (`--sim-dir Build/ssim_bf7`, same screenshots):
+
+| Screen | committed reference | with synthesised tabs/cards/4 slots |
+| --- | --- | --- |
+| iPhone Skins | 0.8232 | 0.8063 (worse) |
+| iPad Skins | 0.8495 | 0.8354 (worse) |
+| iPad Potions | 0.8102 | 0.8038 (worse) |
+| iPhone Potions | 0.8289 | 0.8192 (worse) |
+| iPhone/iPad MainMenu, Settings | unchanged | unchanged |
+
+Every synthesised variant landed further from the app than the empty one, so my geometry/state
+guess for those slots is wrong and there is no evidence the app is wrong there. Both the renderer
+edit and the regenerated fixtures are **reverted**; `git diff HEAD -- Fixtures scripts` is empty and
+the gate reproduces the committed numbers.
+
+Consequence, stated plainly: for MenuMain, MenuShopSkins and MenuMysteryPotions the retail-reference
+gate measures "app vs an incomplete Python re-render", not "app vs retail". Screens whose
+CCBI is self-contained (Settings 0.9337) pass; the others cannot be decided by this gate. Deciding
+them needs either retail screenshots from the real IPA or a retail run on a simulator - an input
+only the operator can supply.
+
 ## 5. Retail `GameConfiguration.json` key inventory
 
 `Build/audit_parity.py` resolves every `Default Settings - Gameplay`,
