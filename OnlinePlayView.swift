@@ -732,10 +732,13 @@ struct OnlineGameView: View {
                 agarJoystick.endTouch(stopOnRelease: stopOnRelease)
                 joystickIsDragging = false
                 joystickBasePosition = nil
-                let isTap = value.translation.width.magnitude < 5 && value.translation.height.magnitude < 5
+                // `softTouchDistance` = 5 design pt (retail tap/touch-slop), same rule as
+                // the offline arena drag.
+                let tapSlop = CGFloat(OriginalGameplay.softTouchDistance)
+                let isTap = value.translation.width.magnitude < tapSlop && value.translation.height.magnitude < tapSlop
                 if isTap && !stopOnRelease {
                     let playerScreenCenter = CGPoint(x: geometry.size.width / 2,
-                                                     y: (geometry.size.height + geometry.safeAreaInsets.top - geometry.safeAreaInsets.bottom) / 2)
+                        y: (geometry.size.height + geometry.safeAreaInsets.top - geometry.safeAreaInsets.bottom) / 2)
                     let tapDir = CGSize(width: value.startLocation.x - playerScreenCenter.x,
                                         height: value.startLocation.y - playerScreenCenter.y)
                     let mag = hypot(tapDir.width, tapDir.height)

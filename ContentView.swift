@@ -5059,7 +5059,11 @@ struct ContentView: View {
                                 agarJoystick.endTouch(stopOnRelease: stopOnRelease)
                                 joystickIsDragging = false
                                 joystickBasePosition = nil
-                                let isTap = value.translation.width.magnitude < 5 && value.translation.height.magnitude < 5
+                                // `softTouchDistance` = 5 design pt: retail's tap/touch-slop threshold
+                                // for the arena drag. Was a bare literal, so the retail constant was
+                                // never actually consumed by the input path.
+                                let tapSlop = CGFloat(OriginalGameplay.softTouchDistance)
+                                let isTap = value.translation.width.magnitude < tapSlop && value.translation.height.magnitude < tapSlop
                                 if isTap && !stopOnRelease {
                                     let playerScreenCenter = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
                                     let tapDir = CGSize(width: value.startLocation.x - playerScreenCenter.x, height: value.startLocation.y - playerScreenCenter.y)
