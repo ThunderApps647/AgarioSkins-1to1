@@ -13724,15 +13724,27 @@ struct MainMenu: View {
                 )
                 .frame(width: sceneW, height: geo.size.height)
 
-                // MenuShopSkins.ccbi stores _tabsNode at 81% of the scene height but
-                // its slot content is hosted by a 30pt wrapper, so attaching the
-                // SwiftUI tabs/table to those slots collapses them against the
-                // header.  Lay them out below the 50.25pt GenericHeader instead.
-                VStack(spacing: 0) {
-                    Color.clear.frame(height: 56.25 * s)
+                // Retail geometry, taken straight from the MenuShopSkins.ccbi node rects
+                // (design pt, 320-high scene, `scripts/dump_ccbi_node.py`):
+                //   _tabsNode  pos (0.5, 0.81) fractional, height 30.4
+                //              -> top 60.8, bottom 91.2 from the scene top
+                //   body panel MCFramedSprite (FramedSprites/Bundle/MCFS_gray.plist)
+                //              size (1.02, 1.0) of the 262.4 pt body
+                //              -> top 57.6 from the scene top
+                //   _tableNode pos (0.5, 0.525) of the body, height 0.95 * 262.4
+                //              -> top 70.8, bottom 320 from the scene top
+                // The tabs and the table overlap in retail (the table node runs to
+                // the body top, the tabs sit inside it), so a VStack cannot express
+                // this; both layers are placed at their CCBI rects instead of the
+                // hand-placed 56.25/6 offsets used before, which put the tabs 16
+                // design pt too high and the table 5 pt too low.
+                ZStack(alignment: .topLeading) {
                     tabsSlot
-                    Color.clear.frame(height: 6 * s)
+                        .frame(width: sceneW, height: 30.4 * s)
+                        .offset(y: 60.8 * s)
                     tableSlot
+                        .frame(width: sceneW, height: (320.0 - 70.8) * s)
+                        .offset(y: 70.8 * s)
                 }
                 .frame(width: sceneW, height: geo.size.height, alignment: .top)
                 .padding(.horizontal, sideInset)
