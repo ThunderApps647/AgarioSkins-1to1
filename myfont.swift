@@ -87,9 +87,9 @@ public struct MyFont {
     /// old code turned it into a bogus "failed to register" line.
     private static func isAlreadyRegistered(_ error: Unmanaged<CFError>?) -> Bool {
         guard let error else { return false }
-        let ns = error.takeRetainedValue() as NSError
-        return ns.domain == (kCTFontManagerErrorDomain as String)
-            && ns.code == Int(CTFontManagerError.alreadyRegistered.rawValue)
+        let cf = error.takeRetainedValue()
+        return (CFErrorGetDomain(cf) as String?) == (kCTFontManagerErrorDomain as String)
+            && CFErrorGetCode(cf) == Int(CTFontManagerError.alreadyRegistered.rawValue)
     }
 
     fileprivate static func registerFont(fileName: String) {
