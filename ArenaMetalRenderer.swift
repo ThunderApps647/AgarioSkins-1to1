@@ -1086,8 +1086,19 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // opaque body, which is why every cell lost its 10 pt rim and the
                 // body band stopped matching the decompiled alpha. The retail
                 // geometry is restored here.
-                let borderOff: Float = 10.0
-                let bodyOff: Float = 5.0
+                // Disassembled retail passes - these are the real numbers, not the audit
+                // doc's:
+                //   drawOutlineWithVertices (0x1003a5064): glScale(1.0) then DRAW -
+                //     i.e. the outline is drawn AT the collision radius, and the
+                //     second (party) ring is `1 - 5/(r*s8)` = (r-5)/r, INSIDE.
+                //   drawFillingWithVertices (0x1003a528c): local player colour
+                //     0xC0C0C0 with alpha*0.75 at scale 1.0 (full radius); everyone
+                //     else `1 - 10/(r*s8)` = (r-10)/r in their own colour.
+                // The previous +10 outline / +5 band grew every cell 10 world units
+                // past its collision radius and added a second ring on top, which is
+                // the "borders too thick / cells too big" report.
+                let borderOff: Float = 0.0
+                let bodyOff: Float = -5.0
                 let bodyBandAlpha: Float = 0x83 / 255.0
                 // (r - 10)/r for the non-local fill.
                 let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius))

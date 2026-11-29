@@ -10647,7 +10647,12 @@ struct ContentView: View {
             }
 
             let dirMag = hypot(dirX, dirY)
-            if dirMag > 0.0001 {
+            // A live split/virus impulse carries the cell's direction on its own; adding
+            // the steering step on top would double retail's speed (retail's child has
+            // direction(+0x24) x speed(+0x18) and no `+0x38` impulse at all). Steering
+            // resumes once the impulse has decayed below the cut-off.
+            let impulseLive = (playerCells[i].velocity.width != 0 || playerCells[i].velocity.height != 0)
+            if dirMag > 0.0001 && !impulseLive {
                 let k: CGFloat
                 var step: CGFloat
                 if isStopped {
@@ -10785,14 +10790,21 @@ struct ContentView: View {
                 // contributes zero. So a split child's motion is exactly
                 // `direction(+0x24) x speed(+0x18)` with **no impulse term at all**.
                 //
-                // The Swift movement loop already adds `moveDir x cachedMovementSpeed x dt`
-                // (its `+0x24 x +0x18` term) *plus* `velocity x dt`. Giving the child
-                // `velocity = dir x speed` therefore doubled its initial speed - the split
-                // ran at roughly twice retail. Launch velocity is now zero; the child
-                // spawns 20 units along the parent's facing and moves at its own speed.
+                // Retail carries that direction on the cell for the whole merge timer, which is
+                // what makes the pieces fly apart. The Swift's player cells re-derive their
+                // direction from the cursor every frame, so with no impulse the two halves
+                // simply converge and the split reads as "barely does anything".
+                //
+                // `velocity` is the only persistent-direction mechanism the Swift has, so it
+                // carries the launch at exactly retail's magnitude; the steering step in the
+                // movement loop is suppressed while an impulse is live, so the two terms do
+                // not add up to double retail's speed.
+                let launchVelocity = CGSize(
+                    width: launchDirection.width * launchSpeed,
+                    height: launchDirection.height * launchSpeed)
                 var newCell = PlayerCell(
                     ownerID: cells[index].ownerID,
-                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: .zero,
+                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: launchVelocity,
                     mergeTimer: dynamicMergeTime, canMerge: false, splitTimer: 1.0, color: cells[index].color,
                     name: cells[index].name, skinName: cells[index].skinName, isBot: cells[index].isBot,
                     isFeedBot: cells[index].isFeedBot, aiSkillTier: cells[index].aiSkillTier
@@ -11117,7 +11129,8 @@ struct ContentView: View {
                         position: spawn,
                         mass: childMass,
                         targetMass: childMass,
-                        velocity: .zero,
+                        velocity: CGSize(width: launch.width * virusPopSpeed,
+                                         height: launch.height * virusPopSpeed),
                         mergeTimer: 30.0,
                         canMerge: false,
                         splitTimer: 1.0,
