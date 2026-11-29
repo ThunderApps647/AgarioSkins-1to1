@@ -1,0 +1,85 @@
+{
+  "metadata": {
+    "generator": "Build/emulate_split_launch.py",
+    "binary": "agar.io (Mach-O ARM64, Unicorn Engine execution)",
+    "function": "sub_100047320 (0x100047320), classic branch",
+    "notes": [
+      "sub_100046FE8 stores *(newCell+0x18) = sub_100047320(arena, &child, childSize)",
+      "childSize = parentSize * halfSizeForSplitting (0.707106781186547)",
+      "the harness scales the raw return by baseVelocityCompensation (20)"
+    ]
+  },
+  "halfSizeForSplitting": 0.707106781186547,
+  "splitLaunchVectors": [
+    {
+      "parentMass": 10.0,
+      "childSize": 22.360679774997884,
+      "binaryRaw": 26.200407028198242,
+      "binaryScaled": 524.0081405639648,
+      "formula": 26.200405338854804
+    },
+    {
+      "parentMass": 18.0,
+      "childSize": 29.999999999999975,
+      "binaryRaw": 22.95470428466797,
+      "binaryScaled": 459.0940856933594,
+      "formula": 22.95470398092861
+    },
+    {
+      "parentMass": 32.0,
+      "childSize": 39.99999999999997,
+      "binaryRaw": 20.16737174987793,
+      "binaryScaled": 403.3474349975586,
+      "formula": 20.167369951521
+    },
+    {
+      "parentMass": 36.0,
+      "childSize": 42.426406871192825,
+      "binaryRaw": 19.639930725097656,
+      "binaryScaled": 392.7986145019531,
+      "formula": 19.639930542099144
+    },
+    {
+      "parentMass": 100.0,
+      "childSize": 70.7106781186547,
+      "binaryRaw": 15.606589317321777,
+      "binaryScaled": 312.13178634643555,
+      "formula": 15.606589605471184
+    },
+    {
+      "parentMass": 134.0,
+      "childSize": 81.85352771872445,
+      "binaryRaw": 14.611992835998535,
+      "binaryScaled": 292.2398567199707,
+      "formula": 14.61199216209174
+    },
+    {
+      "parentMass": 500.0,
+      "childSize": 158.11388300841884,
+      "binaryRaw": 10.865251541137695,
+      "binaryScaled": 217.3050308227539,
+      "formula": 10.865250893851206
+    },
+    {
+      "parentMass": 2500.0,
+      "childSize": 353.5533905932735,
+      "binaryRaw": 7.564348220825195,
+      "binaryScaled": 151.2869644165039,
+      "formula": 7.5643481356713895
+    },
+    {
+      "parentMass": 10000.0,
+      "childSize": 707.106781186547,
+      "binaryRaw": 5.5374274253845215,
+      "binaryScaled": 110.74854850769043,
+      "formula": 5.5374269522947195
+    },
+    {
+      "parentMass": 20000.0,
+      "childSize": 999.9999999999993,
+      "binaryRaw": 4.737795352935791,
+      "binaryScaled": 94.75590705871582,
+      "formula": 4.737794955464134
+    }
+  ]
+}

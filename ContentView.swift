@@ -10715,7 +10715,6 @@ struct ContentView: View {
                 // client merge countdown.
                 let dynamicMergeTime = 30.0
                 let visualRadius = OriginalGameplay.radius(forMass: newMass)
-                let ejectionForce = CGFloat(OriginalGameplay.splitImpulsePerSecond)
                 var launchDirection = splitDirection
                 if let targetPoint = targetPoint {
                     let targetVector = CGSize(
@@ -10743,9 +10742,10 @@ struct ContentView: View {
                 }
                 // `sub_100046FE8`: the child is placed at parent + parentFacing *
                 // mitosisPositionFactor (20 world units). The jittered split direction
-                // only becomes the child's heading/impulse, never its spawn offset.
-                // Previously the offset used the split aim, so border splits at some
-                // angles put the child behind or on top of the parent.
+                // only becomes the child's heading and its launch speed direction,
+                // never its spawn offset. Previously the offset used the split aim, so
+                // border splits at some angles put the child behind or on top of the
+                // parent.
                 var parentFacing = facing ?? cells[index].aiMovementDirection
                 if parentFacing.width.magnitude < 0.0001 && parentFacing.height.magnitude < 0.0001 {
                     parentFacing = splitDirection
@@ -10763,15 +10763,20 @@ struct ContentView: View {
                 let spawnPos = split.child
                 // The parent never moves and the launch direction is never
                 // redirected: the server places the piece and keeps the requested
-                // impulse even when arena bounds clamp the spawn point. Re-aiming
+                // heading even when arena bounds clamp the spawn point. Re-aiming
                 // along parent->child made border splits fire backwards.
-                
-                // sub_100046FE8 gives the new piece the split impulse: it leaves the
-                // parent already moving and decelerates, instead of being teleported
-                // into place and sitting there (which read as a rigid snap).
+
+                // `sub_100046FE8` gives the new piece no boost impulse. It stores
+                // `*(newCell + 0x18) = sub_100047320(arena, &child, childSize)`, which
+                // emulated against the retail binary (`Build/emulate_split_launch.py`)
+                // is exactly `velocityMultiplier * pow(childRadius, inputFactorPow)` -
+                // the standard cell speed at the new radius, i.e. `speed(forRadius:)`.
+                // The parent only shrinks; the pieces separate because each of them
+                // steers at its own speed.
+                let launchSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(visualRadius)))
                 let launchVelocity = CGSize(
-                    width: cells[index].velocity.width + launchDirection.width * ejectionForce * 0.35,
-                    height: cells[index].velocity.height + launchDirection.height * ejectionForce * 0.35)
+                    width: launchDirection.width * launchSpeed,
+                    height: launchDirection.height * launchSpeed)
                 var newCell = PlayerCell(
                     ownerID: cells[index].ownerID,
                     position: spawnPos, mass: newMass, targetMass: newMass, velocity: launchVelocity,
@@ -10797,10 +10802,6 @@ struct ContentView: View {
                 cells[index].canMerge = false
                 cells[index].refreshCachedRadii()
                 
-                let splitVelocity = CGSize(width: launchDirection.width * ejectionForce,
-                                           height: launchDirection.height * ejectionForce)
-                newCell.velocity.width += splitVelocity.width
-                newCell.velocity.height += splitVelocity.height
                 newCells.append(newCell)
             }
         }
@@ -11056,12 +11057,10 @@ struct ContentView: View {
                 continue
             }
             let worldSize = OriginalGameplay.offlineArenaSideLength
-            let impulse = CGFloat(OriginalGameplay.splitImpulsePerSecond)
 
             if action.isBot {
                 guard action.cellIndex < botCells.count else { continue }
                 let poppedHalvesFont = botCells[action.cellIndex].targetMass + CGFloat(OriginalGameplay.virusBaseMass) >= massFontHalfThreshold
-                let parentVelocity = botCells[action.cellIndex].velocity
                 botCells[action.cellIndex].mass = pieceMass
                 botCells[action.cellIndex].targetMass = pieceMass
                 botCells[action.cellIndex].lagMass = pieceMass
@@ -11088,11 +11087,14 @@ struct ContentView: View {
                     // child is moved/clamped, matching AgarCell::eatVirus.
                     let spawn = split.child
                     let launch = direction
-                    // eatVirus throws every piece outward; without the impulse the
-                    // pop just snapped the pieces into place.
+                    // `0x10004f3a8` calls the same `sub_100046E74` -> `sub_100046FE8`
+                    // as a normal split (with w2 = 1 for the uniform random angle), so
+                    // eatVirus children get the same launch: the standard cell speed at
+                    // their own radius along their own angle. No boost impulse.
+                    let virusPopSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(childRadius)))
                     let virusPopVelocity = CGSize(
-                        width: parentVelocity.width + launch.width * CGFloat(OriginalGameplay.splitImpulsePerSecond) * 0.55,
-                        height: parentVelocity.height + launch.height * CGFloat(OriginalGameplay.splitImpulsePerSecond) * 0.55)
+                        width: launch.width * virusPopSpeed,
+                        height: launch.height * virusPopSpeed)
                     var newCell = PlayerCell(
                         ownerID: botCells[action.cellIndex].ownerID,
                         position: spawn,
@@ -11115,15 +11117,12 @@ struct ContentView: View {
                     newCell.massFontScale = poppedHalvesFont ? 0.5 : 1.0
                     newCell.aiAggression = botCells[action.cellIndex].aiAggression
                     newCell.aiCaution = botCells[action.cellIndex].aiCaution
-                    newCell.velocity.width += launch.width * impulse
-                    newCell.velocity.height += launch.height * impulse
                     botCells.append(newCell)
                 }
             } else {
                 guard action.cellIndex < playerCells.count else { continue }
                 SoundManager.shared.playBinary(.virusPop)
                 let poppedHalvesFont = playerCells[action.cellIndex].targetMass + CGFloat(OriginalGameplay.virusBaseMass) >= massFontHalfThreshold
-                let parentVelocity = playerCells[action.cellIndex].velocity
                 playerCells[action.cellIndex].mass = pieceMass
                 playerCells[action.cellIndex].targetMass = pieceMass
                 playerCells[action.cellIndex].lagMass = pieceMass
@@ -11147,12 +11146,16 @@ struct ContentView: View {
                     // child is moved/clamped, matching AgarCell::eatVirus.
                     let spawn = split.child
                     let launch = direction
+                    // Same retail launch rule as the player split and the bot pop:
+                    // standard cell speed at the child's radius along its own angle.
+                    let popLaunchSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(childRadius)))
                     var newCell = PlayerCell(
                         ownerID: playerCells[action.cellIndex].ownerID,
                         position: spawn,
                         mass: childMass,
                         targetMass: childMass,
-                        velocity: parentVelocity,
+                        velocity: CGSize(width: launch.width * popLaunchSpeed,
+                                         height: launch.height * popLaunchSpeed),
                         mergeTimer: 30.0,
                         canMerge: false,
                         splitTimer: 1.0,
@@ -11164,8 +11167,6 @@ struct ContentView: View {
                     newCell.immuneToCellID = playerCells[action.cellIndex].id
                     newCell.massFontHalved = poppedHalvesFont
                     newCell.massFontScale = poppedHalvesFont ? 0.5 : 1.0
-                    newCell.velocity.width += launch.width * impulse
-                    newCell.velocity.height += launch.height * impulse
                     playerCells.append(newCell)
                 }
             }
@@ -11200,16 +11201,24 @@ struct ContentView: View {
         let decayFactor = 1.0 - getLerpFactor(base: 0.1, dt: dt)
         
         // --- DECAY CONFIGURATION (exact IPA adapted decay from agar.io 0x10004b8a4 + 0x10004bfc8) ---
+        // Bounds and rates come from `Offline Mode - Settings` +
+        // `Default Settings - Gameplay` (see OriginalGameplay); 20/130/100/0.99998/0.99922
+        // were literals here before.
         let minDecayThreshold: CGFloat = 10 // Mass below this doesn't decay
+        let decayStartRadius = CGFloat(OriginalGameplay.offlineBaseRadiusForAdaptedDecay)
+        let decayEndRadius = CGFloat(OriginalGameplay.offlineMaxCellRadius)
+        let decayRate = OriginalGameplay.radiusDecayRate
+        let decayMaxPlayerRate = OriginalGameplay.offlineMaxDecayRateForPlayer
+        let decayExponent = 2.0 * OriginalGameplay.radiusDecayMultiplier
         // ---------------------------
         
         for i in cells.indices {
             // 1. Apply IPA Adapted Mass Decay
             if cells[i].targetMass > minDecayThreshold {
                 let massSqrt = sqrt(cells[i].targetMass)
-                let t = min(1.0, max(0.0, (massSqrt - 20.0) / 130.0))
-                let rate = 0.99998 + (0.99922 - 0.99998) * t
-                cells[i].targetMass *= pow(rate, 100.0 * dt)
+                let t = min(1.0, max(0.0, (massSqrt - decayStartRadius) / (decayEndRadius - decayStartRadius)))
+                let rate = decayRate + (decayMaxPlayerRate - decayRate) * t
+                cells[i].targetMass *= pow(rate, decayExponent * dt)
             }
             
             // 2. Handle Merge Timers

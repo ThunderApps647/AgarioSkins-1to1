@@ -61,6 +61,17 @@ private struct GoldenVectors: Decodable {
         let expectedInputDist: Double
         let expectedWorldReach: Double
     }
+    struct SplitLaunchVec: Decodable {
+        let parentMass: Double
+        let childSize: Double
+        let binaryRaw: Double
+        let binaryScaled: Double
+        let formula: Double
+    }
+    struct SplitLaunchFixture: Decodable {
+        let halfSizeForSplitting: Double
+        let splitLaunchVectors: [SplitLaunchVec]
+    }
 
     let metadata: Metadata
     let massSpeedMergeVectors: [MassSpeedMerge]
@@ -81,6 +92,42 @@ final class AgarParityTests: XCTestCase {
         let resolved = try XCTUnwrap(url, "Missing AgarGoldenVectors.json in test bundle")
         let data = try Data(contentsOf: resolved)
         return try JSONDecoder().decode(GoldenVectors.self, from: data)
+    }
+
+    private func loadSplitLaunchFixture() throws -> SplitLaunchFixture {
+        let testBundle = Bundle(for: AgarParityTests.self)
+        let url = testBundle.url(forResource: "AgarSplitLaunchVectors", withExtension: "json", subdirectory: "Fixtures")
+            ?? testBundle.url(forResource: "AgarSplitLaunchVectors", withExtension: "json")
+        let resolved = try XCTUnwrap(url, "Missing AgarSplitLaunchVectors.json in test bundle")
+        let data = try Data(contentsOf: resolved)
+        return try JSONDecoder().decode(SplitLaunchFixture.self, from: data)
+    }
+
+    /// `sub_100046FE8` stores `*(newCell+0x18) = sub_100047320(arena, &child, childSize)`
+    /// and gives neither piece a boost impulse. Emulated against the retail binary
+    /// (Build/emulate_split_launch.py), the classic branch returns exactly
+    /// `velocityMultiplier * pow(childSize, inputFactorPow)`, i.e. the standard cell
+    /// speed at the child's new radius - which is what `ContentView.executeSplit` and
+    /// both virus-pop paths now launch along.
+    func testRetailSplitLaunchSpeedMatchesEmulatedBinary() throws {
+        let fx = try loadSplitLaunchFixture()
+        let tol = 1e-4
+        XCTAssertEqual(fx.halfSizeForSplitting, OriginalGameplay.halfSizeForSplitting, accuracy: 1e-15)
+
+        for v in fx.splitLaunchVectors {
+            // the child radius is the parent radius scaled by halfSizeForSplitting
+            let parentRadius = OriginalGameplay.radius(forMass: v.parentMass)
+            let expectedChildSize = parentRadius * OriginalGameplay.halfSizeForSplitting
+            XCTAssertEqual(v.childSize, expectedChildSize, accuracy: 1e-3,
+                           "childSize(parentMass:\(v.parentMass))")
+            // the binary's raw return is the formula
+            XCTAssertEqual(v.binaryRaw, OriginalGameplay.velocityMultiplier
+                           * pow(v.childSize, OriginalGameplay.inputFactorPow), accuracy: tol,
+                           "binaryRaw(childSize:\(v.childSize))")
+            // and the Swift speed() the split launches at is that value * baseVelocityCompensation
+            XCTAssertEqual(OriginalGameplay.speed(forRadius: v.childSize), v.binaryScaled,
+                           accuracy: tol, "launchSpeed(childSize:\(v.childSize))")
+        }
     }
 
     func testGoldenVectorsPhysicsAndCameraParity() throws {
