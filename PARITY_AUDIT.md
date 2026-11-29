@@ -183,6 +183,36 @@ CCBI is self-contained (Settings 0.9337) pass; the others cannot be decided by t
 them needs either retail screenshots from the real IPA or a retail run on a simulator - an input
 only the operator can supply.
 
+## 4e. What the diff actually is, per screen (measured on Build/ssim_91d)
+
+Band-by-band MAE and mean colour, app vs reference:
+
+| Screen | band | app mean RGB | reference mean RGB | MAE |
+| --- | --- | --- | --- | --- |
+| Skins | y 402-1005 (cards+panel) | 250 / 231 / 204 | 224 flat | 31-76 |
+| Skins | y 1005-1206 (skin art) | 108, 231, 249 (blue skin) | 228 flat | 62 |
+| Potions | y 301-402 (potion cards) | 146, 202, 189 | 255 flat | 76 |
+| Potions | y 804-1005 (potion cards) | 175, 234, 203 | 248 flat | 47 |
+
+Two concrete, verified differences come out of this and are the remaining app-side work:
+
+1. **The grey body panel is missing.** `MenuShopSkins.ccbi` has
+   `MCFramedSprite FramedSprites/Bundle/MCFS_gray.plist`, size (1.02, 1.0) of the
+   262.4 pt body -> top 57.6 design pt to the scene bottom, full width. The
+   reference draws it (224 flat); the app's screenshot is white there. The app
+   paints `Color.white.edgesIgnoringSafeArea(.all)` behind the scene and the
+   panel is not visible in the capture.
+2. **Tabs/table placement.** Retail's `_tabsNode` is at pos (0.5, 0.81)
+   fractional, height 30.4 -> top 60.8 design pt; `_tableNode` is at pos
+   (0.5, 0.525) of the body, height 0.95 * 262.4 -> top 70.8. The app places the
+   tabs at 44.8 design pt and the table at 80.0. An attempt to move both to the
+   CCBI rects was built and reverted: it turned the guard red (03_Skins mean
+   17.00, 21.1 % changed, worst tile 73 %) and broke the iPad UI test's tab hit
+   area, and the reference's `_tabsNode` content is synthesised by the renderer,
+   so it is not ground truth for where retail's controller puts the buttons.
+   The difference stands recorded; the fix needs the same input as the rest of
+   §4d.
+
 ## 5. Retail `GameConfiguration.json` key inventory
 
 `Build/audit_parity.py` resolves every `Default Settings - Gameplay`,
