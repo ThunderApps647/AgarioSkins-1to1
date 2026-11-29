@@ -54,6 +54,9 @@ final class ArenaRenderBox {
     /// `[BaseArenaView zoom]`: fixed soft-body ring resolution factor.
     var softBodyZoom: Float = 0.7
     var darkMode: Bool = false
+    /// Overrides the wall clock for deterministic offline snapshots (parity tests set a
+    /// fixed value; the live app leaves it nil and uses CACurrentMediaTime).
+    var renderTime: Double? = nil
     var showGrid: Bool = true
     var showSkins: Bool = true
     var showMassText: Bool = true
@@ -904,7 +907,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
             }
         }
 
-        let nowTS = CACurrentMediaTime()
+        let nowTS = box.renderTime ?? CACurrentMediaTime()
         let rOutShot = (shotR + 5.0) * zoomPx
         let rInShot = max(1.0, (shotR * (shotR - 5.0) / (shotR + 5.0)) * zoomPx)
         let segsShot = max(7, min(1000, Int(floor(max(1, shotR * box.softBodyZoom)))))
