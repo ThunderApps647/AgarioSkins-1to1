@@ -1660,8 +1660,28 @@ final class SkinGameplayPaletteCache {
         )
     }
     
+    /// Shades a 0xRRGGBB base colour the way retail shades a skin: the ejected
+    /// mass is the cell colour, its rim ~72 % of it, and the cell contour ~86 %.
+    static func shade(_ hex: UInt, factor: CGFloat) -> UInt {
+        let r = min(255, UInt((CGFloat((hex >> 16) & 0xFF) * factor).rounded()))
+        let g = min(255, UInt((CGFloat((hex >> 8) & 0xFF) * factor).rounded()))
+        let b = min(255, UInt((CGFloat(hex & 0xFF) * factor).rounded()))
+        return (r << 16) | (g << 8) | b
+    }
+
     func palette(for skinName: String) -> SkinGameplayPalette? {
         if let cached = cache[skinName] { return cached }
+        // Authoritative path: Slice_Gameplay - Equippable Skins.plist -> cellColor.
+        // Retail tinted the ejected mass and the cell rim from that colour, so the
+        // bullet never drifts away from the skin the player equipped.
+        if let hex = SkinColorCatalog.colors[skinName] {
+            let palette = SkinGameplayPalette(
+                ejectedMassColor: Color(hex: hex),
+                ejectedMassBorderColor: Color(hex: Self.shade(hex, factor: 0.72)),
+                borderColor: Color(hex: Self.shade(hex, factor: 0.86)))
+            cache[skinName] = palette
+            return palette
+        }
         if failedNames.contains(skinName) { return nil }
         let resolved = SkinSelectorPreview.resolvedAssetName(for: skinName)
         guard let source = SkinSelectorPreview.bundledImage(resolved),
