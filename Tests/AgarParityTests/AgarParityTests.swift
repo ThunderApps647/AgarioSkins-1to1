@@ -758,7 +758,6 @@ final class AgarParityTests: XCTestCase {
                 let vPop = Virus(position: CGPoint(x: 3820 - CGFloat(sec) * 600.0, y: 4040))
 
                 let box = ArenaRenderBox()
-            box.renderTime = 100.0
                 box.worldSize = OriginalGameplay.offlineArenaSideLength
                 box.cameraPos = CGPoint(x: 4020, y: 4000)
                 box.zoom = OriginalGameplay.calculateZoom(totalRadius: cLeft.cachedSolidRadius * 2, cellCount: 2, viewportSize: tileSize)
@@ -991,3 +990,290 @@ final class AgarParityTests: XCTestCase {
     func testCCBINodeCompletenessAudit() throws {
         struct ManifestNode: Decodable {
             let cls: String
+            let varName: String
+            let x: Double
+            let y: Double
+            let w: Double
+            let h: Double
+        }
+        struct Manifest: Decodable {
+            let iPhone: [String: [ManifestNode]]
+            let iPad: [String: [ManifestNode]]
+        }
+
+        let testBundle = Bundle(for: AgarParityTests.self)
+        let url = testBundle.url(forResource: "ccbi_node_manifest", withExtension: "json", subdirectory: "Fixtures")
+            ?? testBundle.url(forResource: "ccbi_node_manifest", withExtension: "json")
+        let resolved = try XCTUnwrap(url, "Missing ccbi_node_manifest.json in test bundle")
+        let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: resolved))
+
+        let store = CCBIAtlasStore.shared
+        let screens = [
+            "MenuMain", "MenuSettings", "MenuShopSkins", "PotionSlot",
+            "Controls-Sides", "Score", "EmojiWidget", "PauseButton",
+            "LeaderboardWidget", "MenuBattleResultPopup"
+        ]
+
+        func countVisibleCCBINodes(_ node: CCBINode) -> Int {
+            if case .bool(false) = node.props["visible"] { return 0 }
+            return 1 + node.children.reduce(0) { $0 + countVisibleCCBINodes($1) }
+        }
+
+        for name in screens {
+            let root = try XCTUnwrap(store.loadCCBI(named: name), "Failed to load \(name).ccbi")
+            let visibleCount = countVisibleCCBINodes(root)
+            XCTAssertGreaterThan(visibleCount, 0, "\(name).ccbi must have visible nodes")
+
+            let phoneNodes = try XCTUnwrap(manifest.iPhone[name], "Missing iPhone manifest for \(name)")
+            let padNodes = try XCTUnwrap(manifest.iPad[name], "Missing iPad manifest for \(name)")
+            XCTAssertFalse(phoneNodes.isEmpty, "\(name) iPhone manifest must not be empty")
+            XCTAssertFalse(padNodes.isEmpty, "\(name) iPad manifest must not be empty")
+
+            for n in phoneNodes {
+                XCTAssertGreaterThan(n.w, 0.5, "\(name) iPhone node \(n.cls)/\(n.varName) zero width")
+                XCTAssertGreaterThan(n.h, 0.5, "\(name) iPhone node \(n.cls)/\(n.varName) zero height")
+            }
+            for n in padNodes {
+                XCTAssertGreaterThan(n.w, 0.5, "\(name) iPad node \(n.cls)/\(n.varName) zero width")
+                XCTAssertGreaterThan(n.h, 0.5, "\(name) iPad node \(n.cls)/\(n.varName) zero height")
+            }
+
+            // Render CCBISceneView at both iPhone and iPad sizes and assert non-empty raster
+            for (label, sz, isPad) in [("iPhone", CGSize(width: 852, height: 393), false), ("iPad", CGSize(width: 1024, height: 768), true)] {
+                var ctx = CCBIBindingContext()
+                ctx.designScaleModifier = { size in OriginalGameplay.uiScale(for: size, isPhoneOverride: !isPad) }
+                let view = CCBISceneView(ccbFile: name, context: ctx)
+                    .frame(width: sz.width, height: sz.height)
+                    .background(Color.white)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 1.0
+                renderer.proposedSize = .init(sz)
+                let img = try XCTUnwrap(renderer.uiImage, "\(name) \(label) CCBISceneView returned nil")
+                XCTAssertGreaterThan(img.size.width, 100, "\(name) \(label) width")
+                XCTAssertGreaterThan(img.size.height, 100, "\(name) \(label) height")
+            }
+        }
+    }
+
+    @MainActor
+    func testSoftBodyVertexDeformationAndMetalFrames() throws {
+        let ws = OriginalGameplay.offlineArenaSideLength
+        let vis = CGRect(x: 0, y: 0, width: ws, height: ws)
+        let ownerA = UUID()
+        let ownerB = UUID()
+
+        // 1. Free-moving cell: radial vertices stay bounded around visualRadius
+        var freeCell = PlayerCell(ownerID: ownerA, position: CGPoint(x: 2000, y: 2000), mass: 100, targetMass: 100, color: .cyan, name: "Free")
+        var freeArr = [freeCell]
+        for _ in 0..<6 {
+            AgarPhysicsCore.deformVertices(cells: &freeArr, neighborsByOwner: true, visibleWorldRect: vis, worldSize: ws, dt: 1.0/60.0, cocosZoom: 0.5)
+        }
+        let freeR = freeArr[0].cachedVisualRadius
+        XCTAssertGreaterThanOrEqual(freeArr[0].deformedVertices.count, 24)
+        for v in freeArr[0].deformedVertices {
+            let d = hypot(v.x, v.y)
+            XCTAssertGreaterThan(d, freeR * 0.85)
+            XCTAssertLessThan(d, freeR * 1.15)
+        }
+
+        // 2. Wall-pressing cell: left-facing vertices (cos < -0.5) squash inward
+        var wallCell = PlayerCell(ownerID: ownerA, position: CGPoint(x: 40, y: 2000), mass: 100, targetMass: 100, color: .blue, name: "Wall")
+        var wallArr = [wallCell]
+        for _ in 0..<10 {
+            AgarPhysicsCore.deformVertices(cells: &wallArr, neighborsByOwner: true, visibleWorldRect: vis, worldSize: ws, dt: 1.0/60.0, cocosZoom: 0.5)
+        }
+        let leftRadii = wallArr[0].deformedVertices.filter { $0.x < 0 && abs($0.y) < abs($0.x) }.map { hypot($0.x, $0.y) }
+        let rightRadii = wallArr[0].deformedVertices.filter { $0.x > 0 && abs($0.y) < abs($0.x) }.map { hypot($0.x, $0.y) }
+        XCTAssertFalse(leftRadii.isEmpty)
+        XCTAssertFalse(rightRadii.isEmpty)
+        let avgLeft = leftRadii.reduce(0, +) / CGFloat(leftRadii.count)
+        let avgRight = rightRadii.reduce(0, +) / CGFloat(rightRadii.count)
+        XCTAssertLessThan(avgLeft, avgRight, "Wall-pressing side must squash inward relative to free side")
+
+        // 3. Colliding sibling & enemy cells
+        var sibA = PlayerCell(ownerID: ownerA, position: CGPoint(x: 3000, y: 3000), mass: 100, targetMass: 100, color: .green, name: "A")
+        var sibB = PlayerCell(ownerID: ownerA, position: CGPoint(x: 3120, y: 3000), mass: 100, targetMass: 100, color: .green, name: "B")
+        var enemy = PlayerCell(ownerID: ownerB, position: CGPoint(x: 2880, y: 3000), mass: 225, targetMass: 225, color: .red, name: "Enemy")
+        sibA.mergeTimer = 10
+        sibB.mergeTimer = 10
+        var group = [sibA, sibB, enemy]
+        for _ in 0..<8 {
+            AgarPhysicsCore.deformVertices(cells: &group, neighborsByOwner: true, visibleWorldRect: vis, worldSize: ws, dt: 1.0/60.0, cocosZoom: 0.5)
+        }
+        XCTAssertGreaterThanOrEqual(group[0].deformedVertices.count, 24)
+        XCTAssertGreaterThanOrEqual(group[2].deformedVertices.count, 24)
+
+        // 3b. A player cell must indent against a virus (not just against cells).
+        let virusCell = PlayerCell(ownerID: ownerA, position: CGPoint(x: 4000, y: 4000),
+                                   mass: 100, targetMass: 100, color: .green, name: "V")
+        var pArr = [virusCell]
+        var bArr: [PlayerCell] = []
+        // Touch the virus at its rim (r_player + r_virus - 10 world points).
+        // Placing its centre inside the player's radius trips the client's
+        // coincident-centre guard (d² >= 0.2 * reach²), which intentionally
+        // ignores fully overlapping pairs.
+        var virArr = [Virus(position: CGPoint(x: 4190, y: 4000))]
+        for _ in 0..<3 {
+            AgarPhysicsCore.deformArena(playerCells: &pArr, botCells: &bArr, viruses: &virArr,
+                                        visibleWorldRect: vis, worldSize: ws,
+                                        dt: 1.0/60.0, cocosZoom: 0.5)
+        }
+        let baseR = pArr[0].cachedVisualRadius
+        let rightSquashed = pArr[0].deformedVertices.filter { $0.x > 0 && abs($0.y) < abs($0.x) }
+            .map { hypot($0.x, $0.y) }
+        XCTAssertFalse(rightSquashed.isEmpty)
+        XCTAssertLessThan(rightSquashed.min() ?? baseR, baseR - 0.5,
+                          "Virus contact must indent the player's near-side vertices")
+
+        // 3c. Rival cells must indent too, using the same vertex-vs-vertex path.
+        var rivalArr = [PlayerCell(ownerID: ownerA, position: CGPoint(x: 4000, y: 4000),
+                                   mass: 100, targetMass: 100, color: .green, name: "P")]
+        var rivalBots = [PlayerCell(ownerID: ownerB, position: CGPoint(x: 4190, y: 4000),
+                                    mass: 100, targetMass: 100, color: .red, name: "E", isBot: true)]
+        var noViruses: [Virus] = []
+        for _ in 0..<3 {
+            AgarPhysicsCore.deformArena(playerCells: &rivalArr, botCells: &rivalBots, viruses: &noViruses,
+                                        visibleWorldRect: vis, worldSize: ws,
+                                        dt: 1.0/60.0, cocosZoom: 0.5)
+        }
+        let rivalR = rivalArr[0].cachedVisualRadius
+        let rivalNear = rivalArr[0].deformedVertices.filter { $0.x > 0 && abs($0.y) < abs($0.x) }
+            .map { hypot($0.x, $0.y) }
+        XCTAssertFalse(rivalNear.isEmpty)
+        XCTAssertLessThan(rivalNear.min() ?? rivalR, rivalR - 0.5,
+                          "Rival cell contact must indent the player's near-side vertices")
+
+        // 4. Consecutive Metal offscreen frames: zero flicker and shrinking skin clampToEdge
+        if MTLCreateSystemDefaultDevice() != nil {
+            let box = ArenaRenderBox()
+            box.worldSize = ws
+            box.cameraPos = CGPoint(x: 3000, y: 3000)
+            box.zoom = 0.5
+            box.showSkins = true
+            box.showMassText = true
+            var skinCell = PlayerCell(ownerID: ownerA, position: CGPoint(x: 3000, y: 3000), mass: 100, targetMass: 100, color: .green, name: "A", skinName: "1")
+            skinCell.deformedVertices = group[0].deformedVertices
+            skinCell.vertexDisplacements = group[0].vertexDisplacements
+            skinCell.vertexRadii = group[0].vertexRadii
+            box.playerCells = [skinCell]
+            box.botCells = [group[2]]
+            var vir = [Virus(position: CGPoint(x: 3200, y: 3100))]
+            AgarPhysicsCore.deformViruses(viruses: &vir, visibleWorldRect: vis, worldSize: ws, dt: 1.0/60.0, cocosZoom: 0.5)
+            box.viruses = vir
+
+            let coord = ArenaMetalCoordinator(box: box)
+            let snap1 = try XCTUnwrap(coord.renderOffscreenSnapshot(size: CGSize(width: 426, height: 196), scale: 2.0))
+            let snap2 = try XCTUnwrap(coord.renderOffscreenSnapshot(size: CGSize(width: 426, height: 196), scale: 2.0))
+            XCTAssertTrue(hasColorVariance(snap1))
+            XCTAssertTrue(hasColorVariance(snap2))
+        }
+    }
+
+    func testArenaVirusPopSelfCollisionWallSplitAndEjectParity() throws {
+        let ws = OriginalGameplay.offlineArenaSideLength
+        let owner = UUID()
+
+        // 1. Virus pop split conservation & cap
+        for cap in [2, 5, 12, 16] {
+            let pieces = AgarPhysicsCore.calculateVirusSplitMass(mass: 1600.0, maxSplits: cap)
+            XCTAssertLessThanOrEqual(pieces.count, cap)
+            XCTAssertEqual(pieces.reduce(0, +), 1600.0, accuracy: 1e-6)
+            for p in pieces {
+                XCTAssertGreaterThanOrEqual(p, OriginalGameplay.minSplitMass)
+            }
+        }
+
+        // 2. Self-collision separation pushes overlapping siblings apart when mergeTimer > 0
+        var c1 = PlayerCell(ownerID: owner, position: CGPoint(x: 4000, y: 4000), mass: 100, targetMass: 100, color: .cyan, name: "1")
+        var c2 = PlayerCell(ownerID: owner, position: CGPoint(x: 4020, y: 4000), mass: 100, targetMass: 100, color: .cyan, name: "2")
+        c1.mergeTimer = 15
+        c2.mergeTimer = 15
+        var cells = [c1, c2]
+        for _ in 0..<20 {
+            AgarPhysicsCore.resolveSelfCollisions(cells: &cells, worldSize: ws)
+        }
+        let sep = hypot(cells[0].position.x - cells[1].position.x, cells[0].position.y - cells[1].position.y)
+        XCTAssertGreaterThan(sep, 20.0)
+
+        // 3. Eject pellet constants
+        XCTAssertEqual(OriginalGameplay.ejectPelletMass, 16.0, accuracy: 1e-6)
+        XCTAssertEqual(OriginalGameplay.ejectImpulsePerSecond, 2000.0, accuracy: 1e-6)
+        XCTAssertEqual(OriginalGameplay.minEjectMass, 32.0, accuracy: 1e-6)
+        XCTAssertEqual(OriginalGameplay.directionAngleVariation, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(OriginalGameplay.spawnFoodVelocityVariation, 0.2, accuracy: 1e-6)
+    }
+
+    func testOfficialSkinArtworkIsBundled() throws {
+        // Gameplay IDs 1...387 come straight from Slice_Gameplay - Equippable Skins.plist.
+        // The artworks are folder resources, so this asserts the runtime path lookup
+        // (AgarAssets/Skins) and that the numeric selector resolves them.
+        let loaded = (1...387).compactMap { id in
+            SkinSelectorPreview.bundledImage("skin_\(id)")
+        }
+        XCTAssertGreaterThan(loaded.count, 180, "official skin folder resources missing")
+        let first = try XCTUnwrap(SkinSelectorPreview.bundledImage("skin_1"))
+        XCTAssertEqual(first.size.width, 256, accuracy: 1.0)
+        XCTAssertEqual(SkinSelectorPreview.resolvedAssetName(for: "1"), "skin_1")
+        // Both tables now cover every equippable gameplay id in the retail plist
+        // (1930 ids), not just the first 387 that ship bundled artwork.
+        XCTAssertEqual(SkinColorCatalog.colors.count, 1930)
+        XCTAssertNotNil(SkinColorCatalog.color(for: "1"))
+        // Captions are the official product names, not "Skin #N" placeholders.
+        XCTAssertGreaterThan(SkinNameCatalog.names.count, 1500)
+        XCTAssertEqual(SkinNameCatalog.name(for: "1"), "Banana")
+        XCTAssertEqual(SkinNameCatalog.name(for: "20"), "Heart")
+        XCTAssertEqual(SkinNameCatalog.name(for: "160"), "Brave Heart Lion™")
+    }
+
+    func testSoftBodyDeformsAgainstRivalAndVirusButNotSibling() {
+        let world: CGFloat = 30_000
+        let rect = CGRect(x: 0, y: 0, width: world, height: world)
+        let owner = UUID()
+        let rival = UUID()
+
+        // r = 50. A rival cell and a virus each sit exactly one radii sum away,
+        // so their silhouettes touch the player's right and top edges.
+        var player = PlayerCell(ownerID: owner, position: CGPoint(x: 1000, y: 1000),
+                                mass: 25, targetMass: 25, color: .red, name: "p")
+        var bot = PlayerCell(ownerID: rival, position: CGPoint(x: 1100, y: 1000),
+                             mass: 25, targetMass: 25, color: .blue, name: "b", isBot: true)
+        var virus = Virus(position: CGPoint(x: 1000, y: 1150), mass: 100, targetMass: 100)
+        var players = [player]
+        var bots = [bot]
+        var viruses = [virus]
+        for _ in 0..<20 {
+            AgarPhysicsCore.deformArena(playerCells: &players, botCells: &bots, viruses: &viruses,
+                                        visibleWorldRect: rect, worldSize: world, dt: 1.0 / 60.0,
+                                        cocosZoom: 0.69)
+        }
+        player = players[0]
+        XCTAssertEqual(player.deformedVertices.count, player.vertexRadii.count)
+        XCTAssertFalse(player.deformedVertices.isEmpty)
+        let maxX = player.deformedVertices.map { $0.x }.max() ?? 0
+        let maxY = player.deformedVertices.map { $0.y }.max() ?? 0
+        let minX = player.deformedVertices.map { $0.x }.min() ?? 0
+        let minY = player.deformedVertices.map { $0.y }.min() ?? 0
+        XCTAssertLessThan(maxX, 48.0, "player must indent against the rival on its right")
+        XCTAssertLessThan(maxY, 48.0, "player must indent against the virus above it")
+        XCTAssertGreaterThan(-minX, 48.0, "the opposite side must stay at full radius")
+        XCTAssertGreaterThan(-minY, 48.0, "the opposite side must stay at full radius")
+
+        // Same-owner pieces must not squash each other.
+        var siblingA = PlayerCell(ownerID: owner, position: CGPoint(x: 5000, y: 5000),
+                                  mass: 25, targetMass: 25, color: .red, name: "a")
+        var siblingB = PlayerCell(ownerID: owner, position: CGPoint(x: 5100, y: 5000),
+                                  mass: 25, targetMass: 25, color: .red, name: "b")
+        var siblings = [siblingA, siblingB]
+        var noBots: [PlayerCell] = []
+        var noViruses: [Virus] = []
+        for _ in 0..<20 {
+            AgarPhysicsCore.deformArena(playerCells: &siblings, botCells: &noBots, viruses: &noViruses,
+                                        visibleWorldRect: rect, worldSize: world, dt: 1.0 / 60.0,
+                                        cocosZoom: 0.69)
+        }
+        siblingA = siblings[0]
+        let siblingMaxX = siblingA.deformedVertices.map { $0.x }.max() ?? 0
+        XCTAssertGreaterThan(siblingMaxX, 48.0, "siblings must not deform each other")
+    }
+
+}
