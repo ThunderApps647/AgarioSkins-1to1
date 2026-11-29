@@ -12458,15 +12458,15 @@ struct ActionButtonsHUD: View, Equatable {
                         .allowsHitTesting(false)
                     ImmediatePressSurface(
                         onDown: {
+                            // Retail splits the instant the finger lands; waiting for
+                            // touch-up made the button feel unresponsive and dropped
+                            // quick taps entirely.
                             guard canSplit, !splitPressed else { return }
                             splitPressed = true
+                            onSplit()
                         },
                         onUp: {
-                            guard splitPressed else { return }
                             splitPressed = false
-                            if canSplit {
-                                onSplit()
-                            }
                         },
                         onCancel: {
                             // Dragged off the button: release the pressed art, no split.
