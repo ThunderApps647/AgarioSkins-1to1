@@ -12790,31 +12790,34 @@ struct EmojiWidgetHUD: View, Equatable {
             let sceneH = max(1, geometry.size.height - topInset)
             let seqName: String? = isOpen ? "enter" : (toggleSeqID > 0 ? "leave" : "Default Timeline")
 
-            // EmojiWidget.ccbi: _selectorFrame is an MCFramedSprite
-            // (FramedSprites/Bundle/MCFS_leaderboard_content_float.plist) sized
-            // 100% x 150% of _selectorArea. Retail ships exactly two free
-            // emotes (emoji_flash_tongue / emoji_scared), stacked 40pt apart.
-            // Retail emote cell = one 39.17 design-pt toggle box; the list clips it.
+            // EmojiWidget.ccbi geometry, read off the retail node tree:
+            //   CCNodeRGBA (the column)        contentSize 39.172 x 250.0 ABSOLUTE
+            //     CCHybridMenu (the toggle)     height 39.172, at the column top
+            //     MCClippingNode (clip range)    y = 33.75, height 0.8 FRACTION -> 200 pt
+            //       _selectorArea (viewport)     y = -300 parked, height 45.0 ABSOLUTE
+            //         _selectorFrame             height 1.5 FRACTION of the area -> 67.5 pt
+            //         _selector (MCScrollList)   y = +5 inside the area
+            // The scroll viewport is `_selectorArea`'s absolute 45 pt - one 39.172 pt
+            // emote cell plus 5.83 pt of leading. The 200 pt MCClippingNode above it is
+            // the clip budget the `enter` sequence slides the parked area through, not
+            // the visible panel. Reading the viewport as 80% of the 45 pt row is what
+            // clipped the first cell's bottom 3.2 pt and hid the second row entirely,
+            // which is the "gap when expanded / wrong length" report.
+            // Retail ships exactly two free emotes (emoji_flash_tongue / emoji_scared).
             let selectorSide = btnSide
             let panelWidth = btnSide
-            let panelGap: CGFloat = 0
-            let panelPad: CGFloat = 0
-            // EmojiWidget.ccbi: _selectorArea sits at y = 33.75 under the widget top,
-            // i.e. 5.4 pt ABOVE the toggle's bottom edge, and its parent MCClippingNode
-            // is 80% of the 45-pt area -> a 36-pt viewport. Drawing the list at
-            // _selector (y = +5 inside the area) instead of at the area is what left
-            // the dead gap under the button.
-            let panelHeight = 0.8 * 45.0 * s
-            let panelFrame: AnyView = {
-                if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
-                    let pair = mcfs.uiImageAndInsets(forUIScale: s)
-                    return AnyView(Image(uiImage: pair.0).resizable(capInsets: pair.1, resizingMode: .stretch))
-                }
-                return AnyView(MCFSFrame(name: "mcfs-leaderboard-content-float"))
-            }()
-            // Retail _selector is an MCScrollList: every emote sits in its own framed
-            // cell (MCFramedSprite, 39.17 x 39.17 design) inside a clipping node, and
-            // the list scrolls when the emotes overflow the panel height.
+            let rowPitch: CGFloat = 45.0 * s
+            let panelGap: CGFloat = max(0, rowPitch - selectorSide)
+            // `_selector` sits 5 pt below the top of `_selectorArea`.
+            let panelPad: CGFloat = 5.0 * s
+            let panelHeight = rowPitch
+            // Retail `_selector` is an MCScrollList: every emote sits in its own
+            // `_selectorFrame` (an MCFramedSprite, 1.5x the row height) inside a
+            // clipping node, and the list scrolls when emotes overflow the viewport.
+            // The frame is a float frame - it overhangs the 45 pt row by 11.25 pt top
+            // and bottom - so it belongs behind the cell and must not be clipped by
+            // the cell's own bounds, only by the viewport.
+            let frameHeight = 1.5 * rowPitch
             let itemFrame: AnyView = {
                 if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
                     let pair = mcfs.uiImageAndInsets(forUIScale: s)
@@ -12823,57 +12826,59 @@ struct EmojiWidgetHUD: View, Equatable {
                 return AnyView(MCFSFrame(name: "mcfs-leaderboard-content-float"))
             }()
             let selectorList = AnyView(
-                ZStack {
-                    panelFrame
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: panelGap) {
-                            ForEach(emotes, id: \.self) { asset in
-                                Button(action: { onSelect(asset) }) {
-                                    // Retail cell: an MCClippingNode at 86.5% height holding the
-                                    // icon, plus a second 13.5% band at the bottom carrying the
-                                    // cell's drop shadow. Drawing one flat tile (what this did)
-                                    // is why the frames read as off.
-                                    ZStack(alignment: .top) {
-                                        itemFrame
-                                        Image(asset)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(width: selectorSide * 0.72, height: selectorSide * 0.72)
-                                            .clipShape(Circle())
-                                            .frame(width: selectorSide, height: selectorSide * 0.865)
-                                        LinearGradient(
-                                            colors: [Color.black.opacity(0.0), Color.black.opacity(0.22)],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                        .frame(width: selectorSide, height: selectorSide * 0.135)
-                                        .frame(maxHeight: .infinity, alignment: .bottom)
-                                        .allowsHitTesting(false)
-                                    }
-                                    .frame(width: selectorSide, height: selectorSide)
-                                    .clipShape(RoundedRectangle(cornerRadius: selectorSide * 0.12, style: .continuous))
-                                    .opacity(isOnCooldown ? 0.45 : 1.0)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: panelGap) {
+                        ForEach(emotes, id: \.self) { asset in
+                            Button(action: { onSelect(asset) }) {
+                                // Retail cell: an MCClippingNode at 86.5% height holding the
+                                // icon, plus a second 13.5% band at the bottom carrying the
+                                // cell's drop shadow. Drawing one flat tile (what this did)
+                                // is why the frames read as off.
+                                ZStack(alignment: .top) {
+                                    Image(asset)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(width: selectorSide * 0.72, height: selectorSide * 0.72)
+                                        .clipShape(Circle())
+                                        .frame(width: selectorSide, height: selectorSide * 0.865)
+                                    LinearGradient(
+                                        colors: [Color.black.opacity(0.0), Color.black.opacity(0.22)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                    .frame(width: selectorSide, height: selectorSide * 0.135)
+                                    .frame(maxHeight: .infinity, alignment: .bottom)
+                                    .allowsHitTesting(false)
                                 }
-                                .buttonStyle(CCBIMenuItemButtonStyle())
-                                .disabled(isOnCooldown)
-                                .accessibilityIdentifier("hud.emote.\(asset)")
+                                .frame(width: selectorSide, height: selectorSide)
+                                .background(
+                                    itemFrame
+                                        .frame(width: panelWidth, height: frameHeight)
+                                        .offset(y: -(frameHeight - selectorSide) / 2),
+                                    alignment: .center
+                                )
+                                .opacity(isOnCooldown ? 0.45 : 1.0)
                             }
+                            .buttonStyle(CCBIMenuItemButtonStyle())
+                            .disabled(isOnCooldown)
+                            .accessibilityIdentifier("hud.emote.\(asset)")
                         }
-                        .padding(.vertical, panelPad)
                     }
-                    .frame(width: panelWidth, height: panelHeight, alignment: .top)
-
-                    .clipped()
+                    .padding(.vertical, panelPad)
                 }
-                .frame(width: panelWidth, height: panelHeight)
+                .frame(width: panelWidth, height: panelHeight, alignment: .top)
+                .clipped()
             )
 
             CCBISceneView(
                 ccbFile: "EmojiWidget.ccbi",
                 context: CCBIBindingContext(
                     actions: ["onToggle": onToggle],
-                    // The panel is anchored to _selectorArea (y = 33.75), not to
-                    // _selector (y = 38.75 inside it), which removes the 5.4 pt gap.
+                    // The list is slotted into _selectorArea itself, not into _selector
+                    // (the MCScrollList 5 pt below it), so the 45-pt viewport is the
+                    // area's own box and the 5-pt inset is applied as padding.
+                    // Retail's _selectorFrame is drawn by the list's own cell, so the
+                    // scene's copies of _selectorFrame/_selector stay hidden.
                     visibilityOverrides: ["_selectorFrame": false, "_selector": false],
                     activeSequenceName: seqName,
                     sequencePlayID: toggleSeqID,
