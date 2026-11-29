@@ -10777,13 +10777,22 @@ struct ContentView: View {
                 // the standard cell speed at the new radius, i.e. `speed(forRadius:)`.
                 // The parent only shrinks; the pieces separate because each of them
                 // steers at its own speed.
-                let launchSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(visualRadius)))
-                let launchVelocity = CGSize(
-                    width: launchDirection.width * launchSpeed,
-                    height: launchDirection.height * launchSpeed)
+                // `sub_10004615c` (the AgaroCell ctor) initialises the cell it returns with
+                // `+0x38 = NULL` (the movement impulse object) and `+0x18 = 0`, and
+                // `sub_100046FE8` then writes only `+0x18 = sub_100047320(...)` - the
+                // velocity function - leaving `+0x38` NULL. The movement integrator at
+                // `0x10004c7e4` reads `+0x38` and, when it is NULL (`cbz x9 -> movi d2, 0`),
+                // contributes zero. So a split child's motion is exactly
+                // `direction(+0x24) x speed(+0x18)` with **no impulse term at all**.
+                //
+                // The Swift movement loop already adds `moveDir x cachedMovementSpeed x dt`
+                // (its `+0x24 x +0x18` term) *plus* `velocity x dt`. Giving the child
+                // `velocity = dir x speed` therefore doubled its initial speed - the split
+                // ran at roughly twice retail. Launch velocity is now zero; the child
+                // spawns 20 units along the parent's facing and moves at its own speed.
                 var newCell = PlayerCell(
                     ownerID: cells[index].ownerID,
-                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: launchVelocity,
+                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: .zero,
                     mergeTimer: dynamicMergeTime, canMerge: false, splitTimer: 1.0, color: cells[index].color,
                     name: cells[index].name, skinName: cells[index].skinName, isBot: cells[index].isBot,
                     isFeedBot: cells[index].isFeedBot, aiSkillTier: cells[index].aiSkillTier
@@ -11097,16 +11106,18 @@ struct ContentView: View {
                     // as a normal split (with w2 = 1 for the uniform random angle), so
                     // eatVirus children get the same launch: the standard cell speed at
                     // their own radius along their own angle. No boost impulse.
-                    let virusPopSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(childRadius)))
-                    let virusPopVelocity = CGSize(
-                        width: launch.width * virusPopSpeed,
-                        height: launch.height * virusPopSpeed)
+                    // Retail still gives each child its own speed field - `sub_100047320` at the
+                    // child's radius (`speed(forRadius: childRadius)`) - but that is the
+                    // `+0x18` term the Swift movement loop already applies through
+                    // `cachedMovementSpeed`. Same rule as the player split: `sub_10004615c`
+                    // leaves `+0x38` NULL, so the integrator adds no impulse.
+                    let _ = OriginalGameplay.speed(forRadius: Double(childRadius))
                     var newCell = PlayerCell(
                         ownerID: botCells[action.cellIndex].ownerID,
                         position: spawn,
                         mass: childMass,
                         targetMass: childMass,
-                        velocity: virusPopVelocity,
+                        velocity: .zero,
                         mergeTimer: 30.0,
                         canMerge: false,
                         splitTimer: 1.0,
