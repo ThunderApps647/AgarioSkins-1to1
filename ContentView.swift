@@ -10953,7 +10953,7 @@ struct ContentView: View {
             for (starIdx, star) in ArenaStarTokenStore.shared.tokens.enumerated() {
                 var eaterID: UUID? = nil
                 for cell in playerCells {
-                    let eatDistance = max(0, cell.radius + star.radius * 0.25)
+                    let eatDistance = max(0, cell.cachedVisualRadius + star.radius * 0.25)
                     let dx = cell.position.x - star.position.x
                     let dy = cell.position.y - star.position.y
                     if dx * dx + dy * dy < eatDistance * eatDistance {
@@ -12776,11 +12776,11 @@ struct EmojiWidgetHUD: View, Equatable {
                 ccbFile: "EmojiWidget.ccbi",
                 context: CCBIBindingContext(
                     actions: ["onToggle": onToggle],
-                    activeSequenceName: seqName,
-                    sequencePlayID: toggleSeqID,
                     // The panel is anchored to _selectorArea (y = 33.75), not to
                     // _selector (y = 38.75 inside it), which removes the 5.4 pt gap.
                     visibilityOverrides: ["_selectorFrame": false, "_selector": false],
+                    activeSequenceName: seqName,
+                    sequencePlayID: toggleSeqID,
                     slotViews: ["_selectorArea": selectorList],
                     designScaleModifier: { _ in s }
                 )
