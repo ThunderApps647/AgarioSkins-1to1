@@ -128,3 +128,38 @@ split block (`sub_100046FE8`, `a1[125]`), so it now returns that constant.
 `Tests/AgarParityTests.testRetailGameConfigurationKeysAreModelled` asserts every
 one of these values, so a regression in `OriginalGameplay.swift` fails CI instead
 of drifting unnoticed.
+
+## 6. Asset inventory (`Build/audit_assets.py`)
+
+`python Build/audit_assets.py` walks the retail bundle and `Resources/` and writes
+`Build/asset_audit.txt`. Latest run:
+
+| State | Count | Meaning |
+| --- | --- | --- |
+| IDENTICAL | 513 | same name, byte-for-byte (all 327 `.ccbi` included) |
+| TWIN | 2 | same name, different bytes - both verified as the highest-resolution retail variants under the flat base name (see below) |
+| RATIO | 69 | same art under a different name: retail ships `-hd`/`-ipad`/`-ipadhd`/`-ipadpro` variants, the clone bundles the largest |
+| ABSENT | 1046 | no counterpart in `Resources/` |
+
+The two TWIN entries are not differences: `background.png` is byte-identical to
+retail `background-ipadhd.png` (39216 B) and `backgroundWide.png` to
+`backgroundWide-hd.png` (20662 B); `OriginalGameplay.menuBackgroundSpritePath`
+selects between them by viewport, which is the same selection retail makes with
+its resolution suffixes. `backgroundSuperWide.png` is byte-identical to retail's
+flat file.
+
+ABSENT groups and their status:
+
+| Group | Count | Status |
+| --- | --- | --- |
+| `LeagueStarAnimation`, `SkinEditor_Tutorial_Hand`, `EvolutionSkin(s)_*`, `Particle_*`, `Padlock_Particles`, `Daily_Quest_Sparkles`, `Xmas`, `seasons`, `XPBar` | 566 png | retail feature work not ported (leagues, skin editor, evolution-skin FX, particle system, event themes, XP bar). Recorded, not silently dropped: no code path in the clone requests them. |
+| `Slice_*` / config `.plist`, `4000*.json` | ~300 | represented in the app as hardcoded constants in `OriginalGameplay.swift` (section 5 audits all 62 keys against these files). |
+| `.nib`, `SplashScreen.storyboardc` | 3 | retail splash is an empty `UIViewController` with one `UILabel`; the clone generates a blank `UILaunchScreen`. Same pixels. |
+| `.atlas` / `.skel` / `.car` | 182 | retail's packed Cocos2d/Spine runtime. The clone rasterises from the `.ccbi` tree + MCFS plists instead, which is why `ccbi_node_manifest.json` exists. |
+| `.mp3` | 43 | retail sfx set; the clone plays a subset (7 bundled) through `SoundManager` and is silent elsewhere. |
+| `.ttf` | 1 | retail bundles none; the clone bundles 8 and registers them at launch. |
+
+Deliberate deviations not covered by the table above: `CFBundleIdentifier` is
+`com.agario.recreation` rather than retail `com.miniclip.agar.io`, and
+`CFBundleShortVersionString` tracks this repo's `MARKETING_VERSION` rather than
+retail's release number.
