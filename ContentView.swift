@@ -14029,8 +14029,6 @@ struct MainMenu: View {
                         }
                         .zIndex(2)
                     case "Potions":
-                        // Retail plays the potions-screen sound when the modal opens.
-                        SoundManager.shared.play(.potionsOpen)
                         PotionsModalView(
                             coins: $coinsCount,
                             dna: $dnaCount,
@@ -14041,6 +14039,8 @@ struct MainMenu: View {
                         ) {
                             withAnimation { activeInfoTab = nil }
                         }
+                        // Retail plays the potions-screen sound when the modal opens.
+                        .onAppear { SoundManager.shared.play(.potionsOpen) }
                         .zIndex(2)
                     case "Leagues":
                         LeaguesModalView(
