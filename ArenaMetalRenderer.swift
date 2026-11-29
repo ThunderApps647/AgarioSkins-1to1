@@ -998,10 +998,16 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let sy = Float(tok.position.y) * zoomPx + screenOffY
                 let idx = Int(tok.id.uuidString.prefix(8), radix: 16) ?? 0
                 let palette = Self.tokenPalette
-                // Retail food pellets are octagons, not discs.
+                // Retail's LOD applies to pellets too: `calcCellVertexCount`
+                // (0x1003a590c) truncates `radius * zoom` to the segment count and floors
+                // it at the small-radius minimum, so a pellet visibly drops sides as the
+                // camera zooms out and gains them as it closes in. It was pinned at a
+                // flat 8 here, so pellets never changed shape with zoom at all. Same
+                // formula the ejected-mass and cell paths already use.
+                let pelletSegs = max(7, min(1000, Int(floor(max(1, tok.radius * box.softBodyZoom)))))
                 appendDiskFan(cx: sx, cy: sy,
                               radius: Float(tok.radius) * zoomPx,
-                              count: 8,
+                              count: pelletSegs,
                               color: palette[abs(idx) % palette.count])
 
             case .ejected(let m, let st):
