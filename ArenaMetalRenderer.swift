@@ -948,22 +948,21 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
             fanScale = 1.0
             switch item {
             case .star(let star):
-                // Gold star with a dark rim: retail's IngameTokensPeriodMultiplier sprite.
+                // Coconut pickup: brown body with a dark husk outline and three eyes.
                 let stx = Float(star.position.x) * zoomPx + screenOffX
                 let sty = Float(star.position.y) * zoomPx + screenOffY
-                func starVerts(_ radius: CGFloat) -> [CGPoint] {
-                    (0..<10).map { k in
-                        let angle = Double(k) * Double.pi / 5.0 - Double.pi / 2.0
-                        let r = (k % 2 == 0) ? radius : radius * 0.46
-                        return CGPoint(x: CGFloat(cos(angle)) * r, y: CGFloat(sin(angle)) * r)
-                    }
+                let sr = Float(star.radius)
+                let husk = SIMD4<Float>(0.26, 0.17, 0.10, 1.0)
+                let body = SIMD4<Float>(0.46, 0.31, 0.17, 1.0)
+                appendVirusFan(cx: stx, cy: sty, radiusWorld: CGFloat(sr * 1.10), zoomPx: zoomPx,
+                               pointCount: 24, radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: husk)
+                appendVirusFan(cx: stx, cy: sty, radiusWorld: CGFloat(sr * 0.94), zoomPx: zoomPx,
+                               pointCount: 24, radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: body)
+                for (ox, oy) in [(-0.30, -0.18), (0.30, -0.18), (0.0, 0.32)] {
+                    appendVirusFan(cx: stx + Float(ox) * sr * zoomPx, cy: sty + Float(oy) * sr * zoomPx,
+                                   radiusWorld: CGFloat(sr * 0.20), zoomPx: zoomPx, pointCount: 10,
+                                   radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: husk)
                 }
-                appendDeformedFan(cx: stx, cy: sty, verts: starVerts(star.radius * 1.18), zoomPx: zoomPx,
-                                  radiusOffsetWorld: 0, isVirus: false, virusSpikeDeltaWorld: 0,
-                                  color: SIMD4<Float>(0.42, 0.28, 0.0, 1.0))
-                appendDeformedFan(cx: stx, cy: sty, verts: starVerts(star.radius), zoomPx: zoomPx,
-                                  radiusOffsetWorld: 0, isVirus: false, virusSpikeDeltaWorld: 0,
-                                  color: SIMD4<Float>(1.0, 0.82, 0.12, 1.0))
 
             case .token(let tok):
                 // Food pellets in the client are flat palette-coloured discs at
@@ -992,7 +991,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // SoftBodyCellView::calculateVirusEdgeRadiusDelta (0x1003a49fc).
                 // drawOutlineWithVertices scales by (r*zoom + 10)/(r*zoom), so the
                 // 10 and 5 offsets are screen points, not world units.
-                let spikeDelta = rW * Float(OriginalGameplay.virusEdgeRadiusMultiplier) + 5.0
+                // Spikes must scale with the virus, not with the screen: a fixed world
+                // delta made them vanish (a plain circle) once zoomed out, and the old
+                // fixed screen rim turned into a thick ring at the same time.
+                let spikeDelta = rW * 0.09
                 // Retail 11" capture: a 40 pt virus shows a 6 pt darker-green rim
                 // (0,228,0) over the (0,255,0) body, i.e. the contour pass grows the
                 // spiked polygon by 6 screen points and the body pass fills right up
@@ -1000,9 +1002,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // Virus contour is proportional to the body (retail: opaque fill out to
                 // r, rim to ~1.13r). A fixed 6-screen-point offset turned into a thick
                 // world-space ring as soon as the camera zoomed out on a big cell.
-                let borderOff: Float = 0.13 * rW
+                let borderOff: Float = 5.0 / max(0.01, ptZoom)
                 let bodyOff: Float = 0.0
-                let innerScale: Float = 1.0
+                let innerScale: Float = max(0.0, 1.0 - 3.0 / max(0.001, rW * ptZoom))
                 if v.deformedVertices.count >= 8 {
                     // calculateVirusEdgeRadiusDelta stores r*0.02 + 5; drawOutlineWithVertices
                     // then draws (r+10)/r and (r+5)/r, and drawFillingWithVertices adds the
@@ -1017,7 +1019,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     // calcCellVertexCount: floor(radius * zoom), rounded even for viruses.
                     var rawCount = Int(floor(max(1, rW * box.softBodyZoom)))
                     rawCount += rawCount & 1
-                    let vCount = max(30, min(1000, rawCount))
+                    let vCount = max(11, min(1000, rawCount))
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
                                    radiusOffsetWorld: borderOff, spikeDeltaWorld: spikeDelta, color: borderColVirus)
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,

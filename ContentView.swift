@@ -4840,8 +4840,10 @@ struct ContentView: View {
     
     @State private var isFeedingHeld: Bool = false
     @State private var feedHoldStartTime: Date? = nil
-    private let feedHoldThreshold: TimeInterval = 2.0
-    private let spamFeedInterval: TimeInterval = 0.060
+    /// Retail's shoot button ejects on touch-down and keeps repeating for as long as
+    /// the finger stays down; there was never a 2 s "hold to unlock" gate.
+    private let feedHoldThreshold: TimeInterval = 0.0
+    private let spamFeedInterval: TimeInterval = 0.085
     @State private var lastSpamFeedTime: TimeInterval = 0.0
     @State private var feedButtonScale: CGFloat = 1.0
     
@@ -5204,21 +5206,16 @@ struct ContentView: View {
                                      onFeedDown: {
                         if !isFeedingHeld {
                             isFeedingHeld = true
-                            // This timestamp is now captured by the raw
-                            // touch-down gesture. The intentional 1.4-second
-                            // threshold remains, but no Button recognizer can
-                            // add another delay after the popup is removed.
                             feedHoldStartTime = Date()
+                            lastSpamFeedTime = CACurrentMediaTime()
+                            // First ejection happens on the press itself, exactly
+                            // like the button on a real device.
+                            feedMass()
                         }
                     },
                                      onFeedUp: {
-                        let holdDuration = feedHoldStartTime.map {
-                            Date().timeIntervalSince($0)
-                        } ?? 0
-                        let isTap = holdDuration < feedHoldThreshold
                         isFeedingHeld = false
                         feedHoldStartTime = nil
-                        if isTap { feedMass() }
                     })
                     .equatable()
                     .id(ejectControlSession)
