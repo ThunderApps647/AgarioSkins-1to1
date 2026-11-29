@@ -1004,7 +1004,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // camera zooms out and gains them as it closes in. It was pinned at a
                 // flat 8 here, so pellets never changed shape with zoom at all. Same
                 // formula the ejected-mass and cell paths already use.
-                let pelletSegs = max(7, min(1000, Int(floor(max(1, tok.radius * box.softBodyZoom)))))
+                let pelletSegs = max(7, min(1000, Int(floor(max(1, Float(tok.radius) * box.softBodyZoom)))))
                 appendDiskFan(cx: sx, cy: sy,
                               radius: Float(tok.radius) * zoomPx,
                               count: pelletSegs,
@@ -1051,12 +1051,26 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     appendScaledVirusFan(cx: sx, cy: sy, verts: v.deformedVertices, zoomPx: zoomPx,
                                          scale: innerScale, spikeDeltaWorld: spikeDelta, color: fillColVirus)
                 } else {
-                    // calcCellVertexCount: floor(radius * zoom), rounded even for viruses.
-                    // Spike count follows the virus on screen: zooming in adds spikes,
-                    // zooming out thins them, while the rim stays one fixed 5 pt ring.
-                    var rawCount = Int(floor(max(1, rW * zoomPx)))
+                    // calcCellVertexCount (0x1003a590c): the count is
+                    // `clamp(minimumNumberOfPoints, 1000, even(floor(radius * zoom)))`.
+                    // -minimumNumberOfPoints (0x1003a59a4) returns 30 for a virus
+                    // (`_drawWithVirusOutline` + `isVirus`), 7 when the radius is at or
+                    // below 20, and 10 or 30 otherwise. The warm-up loop
+                    // `0x10039f1ac`..`0x10039f1c8` pre-builds unit n-gons for every side
+                    // count 7..1000, which is the cache range, not the floor.
+                    // The zoom that multiplies the radius is `-[self zoom]`
+                    // (`_windowHeight`, 0x100376f2c) - a fixed per-viewport value, NOT
+                    // the camera zoom. Retail's spike count is therefore constant for a
+                    // given radius: it neither gains spikes when the camera pushes in
+                    // nor loses them as it pulls back. This path multiplied by `zoomPx`
+                    // (camera zoom x pixel scale), so the virus count moved with the
+                    // camera and sat several times above retail's 84
+                    // (100.01 virusBaseRadius x ~0.845 phone window height). Same
+                    // `softBodyZoom` the cell, pellet and ejected-mass paths use, and the
+                    // same even rounding.
+                    var rawCount = Int(floor(max(1, rW * box.softBodyZoom)))
                     rawCount += rawCount & 1
-                    let vCount = max(11, min(1000, rawCount))
+                    let vCount = max(30, min(1000, rawCount))
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
                                    radiusOffsetWorld: borderOff, spikeDeltaWorld: spikeDelta, color: borderColVirus)
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
@@ -1076,9 +1090,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // calcCellVertexCount fallback before the soft-body arrays exist.
                 let minPoints = baseRadius <= 20.0 ? 7 : 10
                 let segCount = max(minPoints, min(1000, Int(floor(max(1, baseRadius * box.softBodyZoom)))))
-                // SoftBodyCellView::drawOutlineWithVertices (0x1003a5064):
-                //   outline at (r + 10) / r, body fill at (r + 5) / r.
-                // drawFillingWithVertices (0x1003a528c) then paints an inner disc at (r - 10) / r.
+                // SoftBodyCellView::drawOutlineWithVertices (0x1003a5064): outline at the
+                // collision radius, then the party ring 5 points inside.
+                // drawFillingWithVertices (0x1003a528c) paints an inner disc 10 points inside.
                 let isSmall = baseRadius <= 18.0
                 // Retail passes, `SoftBodyCellView::drawCustom` (0x1003a4654), decompiled and
                 // recorded in PARITY_AUDIT.md section 1:
@@ -1104,10 +1118,15 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // past its collision radius and added a second ring on top, which is
                 // the "borders too thick / cells too big" report.
                 let borderOff: Float = 0.0
-                let bodyOff: Float = -5.0
+                // drawOutlineWithVertices (0x1003a5064) normalises its offsets by
+                // `radius * zoom`, so 5 and 10 are fixed screen *points*, never world
+                // units. The band and the fill were 5/10 world units here, which made
+                // the rim a constant fraction of each cell - fat on small cells, thin
+                // on big ones - and it changed thickness every time the camera zoomed.
+                let bodyOff: Float = -5.0 / ptZoom
                 let bodyBandAlpha: Float = 0x83 / 255.0
-                // (r - 10)/r for the non-local fill.
-                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius))
+                // (r - 10)/r for the non-local fill, with the 10 in points.
+                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius * ptZoom))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1127,9 +1146,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 if showPartyBorder {
                     let outerCol = SIMD4<Float>(partyRingCol.x, partyRingCol.y, partyRingCol.z, fillSIMD.w)
                     let innerCol = SIMD4<Float>(partyInnerCol.x, partyInnerCol.y, partyInnerCol.z, fillSIMD.w)
-                    // Both bands are 3 screen points: the 5 pt orange / 1 pt yellow split
-                    // read as a lopsided border next to retail's even ring.
-                    let partyBand: Float = 3.0
+                    // Both bands are 5 screen points: drawOutlineWithVertices scales the
+                    // inner ring by `1 - 5/(radius*zoom)`, and the skin is shrunk by 6
+                    // points on top of that, which is what leaves the 5 pt ring and the
+                    // 1 pt seam. This was 3, so the party ring read as half its retail
+                    // width.
+                    let partyBand: Float = 5.0
                     let innerPartyScale = max(0.0, 1.0 - partyBand / max(0.001, baseRadius * ptZoom))
                     if c.deformedVertices.count >= 8 {
                         appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
@@ -1138,7 +1160,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                         scale: innerPartyScale, color: innerCol)
                     } else {
                         appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * zoomPx), count: segCount, color: outerCol)
-                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - 3.0 / max(0.01, ptZoom) * spawn) * zoomPx),
+                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - partyBand / max(0.01, ptZoom) * spawn) * zoomPx),
                                       count: segCount, color: innerCol)
                     }
                     // A party cell without a skin still gets its drawFillingWithVertices fill; with
@@ -1188,9 +1210,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,
                                               color: borderSIMD)
                             if drawBodyBand {
-                                // Pass 2 of drawCustom: the body band is drawn at (r + 5)/r,
-                                // i.e. the smoothed polygon scaled by 1 + 5/r. It previously
-                                // used 1 - 10/r, which inset the body instead of growing it.
+                                // drawOutlineWithVertices (0x1003a5064) party branch: the
+                                // outer ring is drawn at the collision radius and the inner
+                                // ring is scaled by `1 - 5/(radius*zoom)` - 5 points INSIDE,
+                                // not outside. bodyOff is in world units (`-5/ptZoom`), so
+                                // `1 + bodyOff/r` is retail's scale factor with the point
+                                // offset already folded in.
                                 let bodyFactor = 1.0 + bodyOff / max(0.001, baseRadius)
                                 appendDeformedFan(cx: sx, cy: sy, verts: smoothedBodyVerts(c.deformedVertices, factor: CGFloat(bodyFactor)),
                                                   zoomPx: zoomPx, radiusOffsetWorld: 0, isVirus: false,
