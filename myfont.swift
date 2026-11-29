@@ -80,15 +80,40 @@ public struct MyFont {
     fileprivate static func registerFont(fileName: String) {
         let stem = (fileName as NSString).deletingPathExtension
         let ext = (fileName as NSString).pathExtension
-        guard let url = Bundle.main.url(forResource: fileName, withExtension: nil)
-                ?? Bundle.main.url(forResource: stem, withExtension: ext.isEmpty ? nil : ext, subdirectory: "Fonts") else {
+        let kind = ext.isEmpty ? nil : ext
+        // Unit tests host the app bundle next to the XCTest bundle; `Bundle.main`
+        // is not always the one carrying the fonts, and a second registration of
+        // an already-registered URL makes `CTFontManagerRegisterFontsForURL`
+        // return false - which used to surface as a label falling back to
+        // Helvetica. Resolve across every loaded bundle and unregister first.
+        let candidates: [Bundle] = [
+            Bundle.main,
+            Bundle(for: MyFont.self),
+        ] + Bundle.allBundles
+        var url: URL?
+        for bundle in candidates where url == nil {
+            url = bundle.url(forResource: fileName, withExtension: nil)
+                ?? bundle.url(forResource: stem, withExtension: kind)
+                ?? bundle.url(forResource: stem, withExtension: kind, subdirectory: "Fonts")
+                ?? bundle.url(forResource: fileName, withExtension: nil, subdirectory: "Fonts")
+        }
+        guard let fontURL = url else {
             print("Could not find font \(fileName)")
             return
         }
 
         var error: Unmanaged<CFError>?
-        guard CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) else {
-            print("Failed to register font \(fileName)")
+        if CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, &error) {
+            return
+        }
+        // Registration can fail when the URL is already registered process-wide
+        // (unit tests start the app twice). Clear the stale registration and
+        // retry once, then report with the CoreText reason.
+        CTFontManagerUnregisterFontsForURL(fontURL as CFURL, .process)
+        error = nil
+        guard CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, &error) else {
+            let reason = error?.takeRetainedValue().localizedDescription ?? "unknown CoreText error"
+            print("Failed to register font \(fileName): \(reason)")
             return
         }
     }
