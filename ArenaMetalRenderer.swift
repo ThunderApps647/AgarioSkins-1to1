@@ -59,6 +59,8 @@ final class ArenaRenderBox {
     var showMassText: Bool = true
     var showBoundaryOverlay: Bool = false
     var tokens: [Token] = []
+    /// Gold star pickups (IngameTokensPeriodMultiplier).
+    var starTokens: [StarToken] = []
     var foodManager: FoodManager?
     var massManager: EjectedMassManager?
     var viruses: [Virus] = []
@@ -861,12 +863,14 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         // 5. All Arena Entities Sorted by zOrder = Int(stateRadius) (Tokens, EjectedMass, Cells, Viruses)
         enum RenderEntity {
             case token(Token)
+            case star(StarToken)
             case ejected(EjectedMass, style: EjectedMassStyle)
             case cell(PlayerCell, isLocal: Bool)
             case virus(Virus)
             var zOrder: Int {
                 switch self {
                 case .token: return 20
+                case .star: return 19
                 case .ejected: return Int(OriginalGameplay.shotMassBaseRadiusCGFloat)
                 case .cell(let c, _): return Int(c.cachedSolidRadius)
                 case .virus(let v): return Int(v.radius)
@@ -875,6 +879,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
             var tieOrder: Int {
                 switch self {
                 case .token: return 0
+                case .star: return 0
                 case .ejected(let m, _): return m.zIndex
                 case .cell(let c, _): return Int(c.mass * 100)
                 case .virus: return 10000
@@ -893,6 +898,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
 
         for tok in box.tokens where worldVisible.contains(tok.position) {
             drawables.append(.token(tok))
+        }
+        for star in box.starTokens where worldVisible.contains(star.position) {
+            drawables.append(.star(star))
         }
         if let mm = box.massManager {
             mm.forEachVisibleMass(in: worldVisible) { m in
@@ -939,6 +947,24 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         for item in drawables {
             fanScale = 1.0
             switch item {
+            case .star(let star):
+                // Gold star with a dark rim: retail's IngameTokensPeriodMultiplier sprite.
+                let stx = Float(star.position.x) * zoomPx + screenOffX
+                let sty = Float(star.position.y) * zoomPx + screenOffY
+                func starVerts(_ radius: CGFloat) -> [CGPoint] {
+                    (0..<10).map { k in
+                        let angle = Double(k) * Double.pi / 5.0 - Double.pi / 2.0
+                        let r = (k % 2 == 0) ? radius : radius * 0.46
+                        return CGPoint(x: CGFloat(cos(angle)) * r, y: CGFloat(sin(angle)) * r)
+                    }
+                }
+                appendDeformedFan(cx: stx, cy: sty, verts: starVerts(star.radius * 1.18), zoomPx: zoomPx,
+                                  radiusOffsetWorld: 0, isVirus: false, virusSpikeDeltaWorld: 0,
+                                  color: SIMD4<Float>(0.42, 0.28, 0.0, 1.0))
+                appendDeformedFan(cx: stx, cy: sty, verts: starVerts(star.radius), zoomPx: zoomPx,
+                                  radiusOffsetWorld: 0, isVirus: false, virusSpikeDeltaWorld: 0,
+                                  color: SIMD4<Float>(1.0, 0.82, 0.12, 1.0))
+
             case .token(let tok):
                 // Food pellets in the client are flat palette-coloured discs at
                 // foodBaseRadius (10 world units).  The snowflake artwork belongs to
@@ -971,9 +997,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // (0,228,0) over the (0,255,0) body, i.e. the contour pass grows the
                 // spiked polygon by 6 screen points and the body pass fills right up
                 // to the nominal radius.
-                let borderOff: Float = 6.0 / max(0.01, ptZoom)
+                // Virus contour is proportional to the body (retail: opaque fill out to
+                // r, rim to ~1.13r). A fixed 6-screen-point offset turned into a thick
+                // world-space ring as soon as the camera zoomed out on a big cell.
+                let borderOff: Float = 0.13 * rW
                 let bodyOff: Float = 0.0
-                let innerScale: Float = max(0.0, 1.0 - 6.0 / max(0.001, rW * ptZoom))
+                let innerScale: Float = 1.0
                 if v.deformedVertices.count >= 8 {
                     // calculateVirusEdgeRadiusDelta stores r*0.02 + 5; drawOutlineWithVertices
                     // then draws (r+10)/r and (r+5)/r, and drawFillingWithVertices adds the
@@ -1016,9 +1045,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // grows the polygon by 6 pt, the translucent band by 3 pt, and the
                 // opaque core is inset by 6 pt). The old 10/5/10 ring read as a
                 // "super big border" next to the shipped build.
-                let borderOff = 6.0 / max(0.01, ptZoom)
-                let bodyOff = 3.0 / max(0.01, ptZoom)
-                let innerScale = max(0.0, 1.0 - 6.0 / max(0.001, baseRadius * ptZoom))
+                // Retail's untextured contour is a thin ring: 3 pt of border around the
+                // body, not the 6 pt outline plus 3 pt translucent band that still read
+                // as an extra border on non-skin cells.
+                let borderOff = 3.0 / max(0.01, ptZoom)
+                let bodyOff = 1.5 / max(0.01, ptZoom)
+                let innerScale = max(0.0, 1.0 - 3.0 / max(0.001, baseRadius * ptZoom))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)

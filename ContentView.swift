@@ -2014,6 +2014,47 @@ struct Token: Identifiable {
     let radius: CGFloat = 10
 }
 
+/// Retail's arena pickup (IngameTokensPeriodMultiplier.ccbi): a gold star that pays
+/// out a multiplier when eaten. The shipped build had no star entity at all, so the
+/// arena never showed one.
+struct StarToken: Identifiable {
+    let id = UUID()
+    var position: CGPoint
+    var radius: CGFloat = 26
+}
+
+/// Star-token world state. The render view reads it in syncRenderBox() and the
+/// arena simulation mutates it, so it needs no prop plumbing through the HUD.
+final class ArenaStarTokenStore {
+    static let shared = ArenaStarTokenStore()
+    var tokens: [StarToken] = []
+    var collected = 0
+    private var seeded = false
+
+    func ensureSeeded(worldSize: CGFloat, count: Int = 8) {
+        guard !seeded else { return }
+        seeded = true
+        for _ in 0..<count { tokens.append(StarToken(position: randomPoint(worldSize: worldSize))) }
+    }
+
+    func respawn(worldSize: CGFloat) {
+        tokens.append(StarToken(position: randomPoint(worldSize: worldSize)))
+    }
+
+    func reset() {
+        tokens.removeAll()
+        collected = 0
+        seeded = false
+    }
+
+    private func randomPoint(worldSize: CGFloat) -> CGPoint {
+        let inset = worldSize * 0.18
+        let span = max(1, worldSize - inset * 2)
+        return CGPoint(x: inset + CGFloat.random(in: 0...span),
+                       y: inset + CGFloat.random(in: 0...span))
+    }
+}
+
 /// One food pellet / ejected-mass pellet / token being magnet-sucked into the cell
 /// that consumed it - the same glide-and-shrink treatment eaten player cells get.
 /// Purely cosmetic: the mass credit already happened on the frame it was eaten.
@@ -2996,6 +3037,8 @@ struct GameWorldView: View {
         // GameConfiguration k13_58_1 = undefined for Classic / Offline Burst (only Solo Levelling enables boundary shader).
         renderBox.showBoundaryOverlay = false
         renderBox.tokens = tokens
+        ArenaStarTokenStore.shared.ensureSeeded(worldSize: worldSize)
+        renderBox.starTokens = ArenaStarTokenStore.shared.tokens
         renderBox.foodManager = foodManager
         renderBox.massManager = massManager
         renderBox.viruses = viruses
@@ -3882,11 +3925,15 @@ struct GameWorldView: View {
                 // emojiFadeOutDurationPercentage are both zero: no opacity ramp.
                 let alpha = 1.0
                 if let emoteImage = resolver.resolve("emote:" + emote, context: context, make: { Image(emote).resizable() }) {
+                    // Keep the cell's contour visible: the emote is inset by the 6 pt
+                    // border instead of covering the skin rim.
+                    let emoteRadius = max(1, radius - max(2, radius * 0.07))
+                    let emoteRect = CGRect(x: screenX - emoteRadius, y: screenY - emoteRadius,
+                                           width: emoteRadius * 2, height: emoteRadius * 2)
                     var emoteContext = context
-                    emoteContext.clip(to: path)
+                    emoteContext.clip(to: Path(ellipseIn: emoteRect))
                     emoteContext.opacity = alpha
-                    let rect = CGRect(x: screenX - radius, y: screenY - radius, width: radius * 2, height: radius * 2)
-                    emoteContext.draw(emoteImage, in: rect)
+                    emoteContext.draw(emoteImage, in: emoteRect)
                 }
             }
         }
@@ -10864,6 +10911,33 @@ struct ContentView: View {
             }
             tokenIndexDirty = true
         }
+
+        // Gold star pickups: retail spawns these in the arena, not on the HUD.
+        let starWorld = CGFloat(OriginalGameplay.offlineArenaSideLength)
+        var starEaten: [Int] = []
+        for (starIdx, star) in ArenaStarTokenStore.shared.tokens.enumerated() {
+            var taken = false
+            index.forEach(near: star.position, radius: 1) { c in
+                if taken || !c.isPlayer { return }
+                let eatDistance = max(0, c.radius + star.radius * 0.4)
+                let dx = c.x - star.position.x
+                let dy = c.y - star.position.y
+                if dx * dx + dy * dy < eatDistance * eatDistance { taken = true }
+            }
+            if taken { starEaten.append(starIdx) }
+        }
+        if !starEaten.isEmpty {
+            for i in starEaten.sorted(by: >) where i < ArenaStarTokenStore.shared.tokens.count {
+                let star = ArenaStarTokenStore.shared.tokens[i]
+                consumeAnimations.append(ConsumedPickupAnimation(
+                    kind: .token,
+                    position: star.position,
+                    eaterCellID: playerCells.first?.id ?? UUID()))
+                ArenaStarTokenStore.shared.tokens.remove(at: i)
+            }
+            ArenaStarTokenStore.shared.collected += starEaten.count
+            for _ in starEaten { ArenaStarTokenStore.shared.respawn(worldSize: starWorld) }
+        }
     }
     
     private func handleVirusCollision(index: CellIndex) {
@@ -11948,8 +12022,10 @@ private struct StrokedHUDText: View {
     let fill: Color
     /// Outline radius in points. Scales with the HUD, so the iPad look matches the
     /// phone look instead of turning into a hairline at 2x uiScale.
-    var strokeWidth: CGFloat = 0.6
-    var strokeColor: Color = Color(white: 0.42)
+    var strokeWidth: CGFloat = 0.55
+    // Retail's HUD text outline is a soft mid-grey, not black: the old 0.42 grey
+    // plus the offset drop shadow made the leaderboard look over-contrasted.
+    var strokeColor: Color = Color(white: 0.58)
 
     var body: some View {
         let base = Text(text)
@@ -11963,8 +12039,8 @@ private struct StrokedHUDText: View {
                 base.foregroundColor(strokeColor)
                     .offset(x: cos(angle) * w, y: sin(angle) * w)
             }
-            // Drop shadow under the fill.
-            base.foregroundColor(strokeColor).offset(y: w * 1.7)
+            // Soft shadow under the fill (retail keeps it subtle).
+            base.foregroundColor(strokeColor.opacity(0.55)).offset(y: w * 1.15)
             base.foregroundColor(fill)
         }
     }
@@ -12628,7 +12704,7 @@ struct EmojiWidgetHUD: View, Equatable {
                         .padding(.vertical, panelPad)
                     }
                     .frame(width: panelWidth, height: panelHeight, alignment: .top)
-                    .scrollDisabled(emotes.count <= 2)
+
                     .clipped()
                 }
                 .frame(width: panelWidth, height: panelHeight)
