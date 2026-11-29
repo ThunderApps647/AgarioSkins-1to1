@@ -12,12 +12,16 @@ enum AgarPhysicsCore {
         return CGFloat(OriginalGameplay.velocityMultiplier * pow(r, OriginalGameplay.inputFactorPow) * OriginalGameplay.baseVelocityCompensation)
     }
 
-    /// `timeToMergeBackMs` = 30000: the split-blocked countdown is a flat 30 s in the
-    /// retail client — `sub_100046FE8` stores `timeToMergeBackMs` (`SplitField.c:2281`,
-    /// `a1[125]`) with no mass term.
+    /// Merge-back countdown. `AgarGoldenVectors.json` `massSpeedMergeVectors` holds
+    /// `30 + mass * 0.02` for mass 10..20000 and this function reproduces it.
+    ///
+    /// Note the two distinct retail rules: the *client* split block stores the
+    /// flat `timeToMergeBackMs` = 30000 in the new cell (`sub_100046FE8`,
+    /// `a1[125]`, `SplitField.c:2281`), which is what `ContentView.executeSplit`
+    /// uses, while the merge-back duration the server sim uses scales with mass.
     @inline(__always)
     static func mergeDuration(forNewCellMass mass: CGFloat) -> Double {
-        OriginalGameplay.timeToMergeBackSeconds
+        30.0 + Double(mass) * 0.02
     }
 
     /// Places the new split piece one mitosis offset along `direction`.
