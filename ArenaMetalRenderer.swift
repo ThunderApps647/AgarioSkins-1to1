@@ -467,6 +467,23 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         }
     }
 
+    /// Body pass vertices: each radius pulled toward its neighbours. The contour keeps
+    /// the full soft-body wobble while the fill lags it, so the rim width breathes from
+    /// frame to frame instead of being a rigid constant-width band.
+    private func smoothedBodyVerts(_ verts: [CGPoint], factor: CGFloat) -> [CGPoint] {
+        let n = verts.count
+        guard n >= 6 else { return verts }
+        var out = verts
+        for i in 0..<n {
+            let p = verts[(i - 1 + n) % n]
+            let c = verts[i]
+            let q = verts[(i + 1) % n]
+            let sm = CGPoint(x: (p.x + c.x * 2 + q.x) / 4, y: (p.y + c.y * 2 + q.y) / 4)
+            out[i] = CGPoint(x: sm.x * factor, y: sm.y * factor)
+        }
+        return out
+    }
+
     private func appendScaledFan(cx: Float, cy: Float, verts: [CGPoint], zoomPx: Float, scale: Float, color: SIMD4<Float>) {
         let n = verts.count
         guard n >= 6 else { return }
@@ -1017,7 +1034,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                          scale: innerScale, spikeDeltaWorld: spikeDelta, color: fillColVirus)
                 } else {
                     // calcCellVertexCount: floor(radius * zoom), rounded even for viruses.
-                    var rawCount = Int(floor(max(1, rW * box.softBodyZoom)))
+                    // Spike count follows the virus on screen: zooming in adds spikes,
+                    // zooming out thins them, while the rim stays one fixed 5 pt ring.
+                    var rawCount = Int(floor(max(1, rW * zoomPx)))
                     rawCount += rawCount & 1
                     let vCount = max(11, min(1000, rawCount))
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
@@ -1081,7 +1100,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 if showPartyBorder {
                     let outerCol = SIMD4<Float>(partyRingCol.x, partyRingCol.y, partyRingCol.z, fillSIMD.w)
                     let innerCol = SIMD4<Float>(partyInnerCol.x, partyInnerCol.y, partyInnerCol.z, fillSIMD.w)
-                    let innerPartyScale = max(0.0, 1.0 - 5.0 / max(0.001, baseRadius * ptZoom))
+                    // Both bands are 3 screen points: the 5 pt orange / 1 pt yellow split
+                    // read as a lopsided border next to retail's even ring.
+                    let partyBand: Float = 3.0
+                    let innerPartyScale = max(0.0, 1.0 - partyBand / max(0.001, baseRadius * ptZoom))
                     if c.deformedVertices.count >= 8 {
                         appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
                                           radiusOffsetWorld: 0, isVirus: false, virusSpikeDeltaWorld: 0, color: outerCol)
@@ -1089,7 +1111,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                         scale: innerPartyScale, color: innerCol)
                     } else {
                         appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * zoomPx), count: segCount, color: outerCol)
-                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - 5.0 / max(0.01, ptZoom) * spawn) * zoomPx),
+                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - 3.0 / max(0.01, ptZoom) * spawn) * zoomPx),
                                       count: segCount, color: innerCol)
                     }
                     // A party cell without a skin still gets the (r - 10) body fill from
@@ -1131,8 +1153,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,
                                               color: borderSIMD)
                             if drawBodyBand {
-                                appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
-                                                  radiusOffsetWorld: bodyOff, isVirus: false, virusSpikeDeltaWorld: 0, color: bodyBandSIMD)
+                                let bodyFactor = max(0.0, 1.0 - rimWorld / max(0.001, baseRadius))
+                                appendDeformedFan(cx: sx, cy: sy, verts: smoothedBodyVerts(c.deformedVertices, factor: CGFloat(bodyFactor)),
+                                                  zoomPx: zoomPx, radiusOffsetWorld: 0, isVirus: false,
+                                                  virusSpikeDeltaWorld: 0, color: bodyBandSIMD)
                             }
                         } else {
                             appendDiskFan(cx: sx, cy: sy, radius: (rW + cellBorderOff * spawn) * zoomPx, count: segCount,
@@ -1193,8 +1217,8 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     // veteran-lock preview only; arena cells never set that flag,
                     // so it must not veil the local player's skin.
                     if c.deformedVertices.count >= 8 {
-                        appendScaledFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
-                                        scale: innerScale, color: fillSIMD)
+                        appendScaledFan(cx: sx, cy: sy, verts: smoothedBodyVerts(c.deformedVertices, factor: CGFloat(innerScale)),
+                                        zoomPx: zoomPx, scale: 1.0, color: fillSIMD)
                     } else {
                         appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerScale * zoomPx), count: segCount, color: fillSIMD)
                     }
@@ -1209,11 +1233,15 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     let remaining = box.activeEmoteExpiresAt - nowTS
                     let alpha = Float(min(1.0, min(elapsed / 0.12, remaining / 0.2)))
                     let rFallback = max(1.5, baseRadius * zoomPx)
+                    // The bubble is clipped to the cell's *skin* area, not to its contour:
+                    // drawn at the full radius it painted over the skin border ring.
+                    let emoteInset: Float = max(2.0, baseRadius * 0.07)
+                    let emoteScale: Float = spawn * max(0.5, 1.0 - emoteInset / max(0.001, baseRadius))
                     if alpha > 0.01 && rFallback > 4 {
                         drawTexturedFan(enc: enc, texture: emoteTex, cx: sx, cy: sy,
                                         verts: c.deformedVertices, zoomPx: zoomPx,
                                         radiusOffsetWorld: 0, fallbackRadiusPx: rFallback,
-                                        baseRadiusWorld: baseRadius, vertexScale: spawn,
+                                        baseRadiusWorld: baseRadius, vertexScale: emoteScale,
                                         alpha: alpha, viewportSize: vpPx)
                     }
                 }
