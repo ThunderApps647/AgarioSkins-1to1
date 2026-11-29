@@ -88,6 +88,34 @@ Only Settings passes. The remaining screenshots contain dynamic slot content (sk
 cards, bound `_staticPlayButtonsContainer`/`_inputBox` views) that the static `.ccbi` reference does
 not rasterise; treating 0.92 as met for those pairs would be false.
 
+## 4b. Retail-reference SSIM gate - measured after the asset port
+
+`scripts/diff_heatmap.py --sim-dir Build/ssim_fresh --min-ssim 0.92`, comparing the app's live UI
+screenshots (CI run 46251336703 iPhone + 46260529339 iPad) with
+`Tests/AgarParityTests/Fixtures/ccbi_ref`. Latest run:
+
+| Screen | SSIM | MAE | Verdict | diff spread (top/mid/bottom thirds) |
+| --- | --- | --- | --- | --- |
+| iPhone Settings | 0.9337 | 12.1 | pass | 16 / 36 / 47 |
+| iPhone MainMenu | 0.8047 | 27.2 | fail | 18 / 51 / 32 |
+| iPhone Skins | 0.8232 | 41.3 | fail | 12 / 46 / 41 |
+| iPhone Potions | 0.8289 | 27.7 | fail | 40 / 28 / 32 |
+| iPad MainMenu | 0.7548 | 47.2 | fail | 32 / 38 / 30 |
+| iPad Settings | 0.9120 | 17.5 | fail | - |
+| iPad Skins | 0.8495 | 42.9 | fail | 18 / 48 / 34 |
+| iPad Potions | 0.8102 | 44.2 | fail | 33 / 47 / 20 |
+
+iPhone Skins moved 0.7663 -> 0.8232 once the bundled retail art resolved, so the asset port did
+help; the rest did not move materially.
+
+The remaining gap is **not** missing art: the per-pixel difference is spread across the whole frame
+(no single slot dominates), which is the app's SwiftUI-composed slot content - play button, name
+input box, currency bar, avatar bar, skin cards, potion cards - differing from retail's CCBI slot
+artwork in colour and geometry, rather than a sprite that fails to load. Closing it means porting
+those slots to the retail artwork now present in `AgarAssets/sprites` (skin-editor, daily-rewards,
+potions, leagues, XP bar, product sheets are all bundled byte-for-byte) and re-measuring, which is
+UI composition work and is the next step, not a config change. No number here is claimed to be met.
+
 ## 5. Retail `GameConfiguration.json` key inventory
 
 `Build/audit_parity.py` resolves every `Default Settings - Gameplay`,
