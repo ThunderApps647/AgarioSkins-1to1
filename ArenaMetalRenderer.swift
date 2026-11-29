@@ -881,6 +881,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         flushSolid(enc: enc, viewportSize: vpPx)
 
         // 5. All Arena Entities Sorted by zOrder = Int(stateRadius) (Tokens, EjectedMass, Cells, Viruses)
+        // `-[AgarCell update:]` (0x10014dd18) reorders the view by
+        // `isSoloLevelCell ? soloLevel : (int)self->_radius._value`, and `_radius` is the
+        // *interpolated* radius filled by `handleGameArenaCellStateUpdate` - i.e. the visual
+        // radius, not the physical one. Using cachedSolidRadius here ordered cells by the mass
+        // radius while retail orders them by the smoothed one, so overlap order differed every
+        // time a cell was growing or shrinking.
         enum RenderEntity {
             case token(Token)
             case star(StarToken)
@@ -892,7 +898,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 case .token: return 20
                 case .star: return 19
                 case .ejected: return Int(OriginalGameplay.shotMassBaseRadiusCGFloat)
-                case .cell(let c, _): return Int(c.cachedSolidRadius)
+                case .cell(let c, _): return Int(c.cachedVisualRadius)
                 case .virus(let v): return Int(v.radius)
                 }
             }
