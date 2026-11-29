@@ -1203,6 +1203,91 @@ final class AgarParityTests: XCTestCase {
         XCTAssertEqual(OriginalGameplay.spawnFoodVelocityVariation, 0.2, accuracy: 1e-6)
     }
 
+    // Every `Default Settings - Gameplay` / `- Controls` key the retail build
+    // reads must be modelled with its JSON value. Values below are transcribed
+    // from the bundled `original_ipa/Payload/agar.io.app/GameConfiguration.json`.
+    func testRetailGameConfigurationKeysAreModelled() throws {
+        // --- Default Settings - Gameplay ---
+        XCTAssertEqual(OriginalGameplay.arenaSideLength, 11180, accuracy: 1e-6)
+        XCTAssertEqual(OriginalGameplay.offlineArenaSizeRatio, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(Double(OriginalGameplay.offlineArenaSideLength), 7905, accuracy: 1e-6)
+        XCTAssertEqual(OriginalGameplay.baseRadius, 31.6227766016837, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.minRadiusToShoot, 56.56854249, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.minRadiusToSplit, 60, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.foodBaseRadius, 10, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.shotMassBaseRadius, 40, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.virusBaseRadius, 100.01, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.virusSplitRadius, 141.421356237, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.virusEdgeRadiusMultiplier, 0.02, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.zoomMultiplier, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.radiusDecayRate, 0.99998, accuracy: 1e-12)
+        XCTAssertEqual(OriginalGameplay.radiusDecayMultiplier, 50, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.timeToMergeBackSeconds, 30, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.splitCellCollideSeconds, 0.03, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.onSplitVelocity, 100, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.onShootFoodVelocity, 100, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.cellDeceleration, 0.87965, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.leaderboardSize, 5)
+        XCTAssertEqual(OriginalGameplay.maxFoodSpawnsPerTick, 100)
+        XCTAssertEqual(OriginalGameplay.foodPerArenaAreaUnit, 1.0005e-05, accuracy: 1e-15)
+        XCTAssertEqual(OriginalGameplay.virusPerArenaAreaUnit, 2.5e-07, accuracy: 1e-15)
+        XCTAssertEqual(OriginalGameplay.halfSizeForSplitting, 0.707106781186547, accuracy: 1e-15)
+        XCTAssertEqual(OriginalGameplay.shotMassEatBackCooldownSeconds, 1, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.timeToDieSeconds, 2, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.directionAngleVariation, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.spawnFoodVelocityVariation, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.mitosisPositionFactor, 20, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.scaleFactorForEating, 0.866, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.scaleFactorForMergingBack, 0.999, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.overlapRatioForEating, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.velocityMultiplier, 106.06601717, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.inputFactorPow, -0.45, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.maxMagnitudeFactor, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.baseVelocityCompensation, 20, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.minVelocityToMove, 0.01, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.percentageOfCellToSquash, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.domainLoginBonusMass, 5, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.emojiDisplaySeconds, 3, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.emojiDisplayCooldownSeconds, 3, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.maxPriorityEmojisInSelector, 3)
+        XCTAssertEqual(OriginalGameplay.emojiFadeInDurationPercentage, 0, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.emojiFadeOutDurationPercentage, 0, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.cooldownForShootButtonSeconds, 0.06, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.cooldownForSplitButtonSeconds, 0.005, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.timeToSendDirectionSeconds, 0.04, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.angleToSendDirectionDegrees, 60, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.mysterySkinGlowInterval, 3, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.mysterySkinEatInterval, 3, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.mysterySkinAnimationFramesToSkip, 2)
+        XCTAssertEqual(OriginalGameplay.spineTextureCacheCapacity, 12)
+        XCTAssertEqual(OriginalGameplay.maxNumberOfCellsPerOwnerId, 16)
+
+        // --- Default Settings - Controls ---
+        XCTAssertEqual(OriginalGameplay.cellSnapRate, 0.35, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.cameraPositionSnapRate, 0.315, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.cameraScaleSnapRate, 0.07, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.aimSnapRate, 0.28, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.softTouchDistance, 5, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.interpolationModifier, 1.1, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.aimMinVariationStep, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.aimMinAngleVariationStep, 0.2, accuracy: 1e-9)
+        XCTAssertTrue(OriginalGameplay.useRapidFireMode)
+
+        // --- Offline Mode - Settings (mass decay bounds) ---
+        XCTAssertEqual(OriginalGameplay.offlineBaseRadiusForAdaptedDecay, 200, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.offlineMaxCellRadius, 1500, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.offlineMaxDecayRateForPlayer, 0.99922, accuracy: 1e-9)
+        XCTAssertEqual(OriginalGameplay.offlineMaxDecayRateForBots, 1, accuracy: 1e-9)
+
+        // --- Arena population formulas (SplitField.c:2099-2102) ---
+        // Retail full arena (11180 side): 1250 pellets, 31 viruses.
+        XCTAssertEqual(OriginalGameplay.arenaFoodCount(side: 11180), 1250)
+        XCTAssertEqual(OriginalGameplay.arenaVirusCount(side: 11180), 31)
+        // Offline world (arenaSizeRatio 0.5 -> 7905 side): 625 pellets, 16 viruses.
+        XCTAssertEqual(OriginalGameplay.offlineFoodCount, 625)
+        XCTAssertEqual(OriginalGameplay.offlineVirusCount, 16)
+    }
+
     func testOfficialSkinArtworkIsBundled() throws {
         // Gameplay IDs 1...387 come straight from Slice_Gameplay - Equippable Skins.plist.
         // The artworks are folder resources, so this asserts the runtime path lookup

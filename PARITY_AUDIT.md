@@ -87,3 +87,44 @@ Latest local audit (`Build/ci_artifacts6`, 8 pairs):
 Only Settings passes. The remaining screenshots contain dynamic slot content (skin cards, potion
 cards, bound `_staticPlayButtonsContainer`/`_inputBox` views) that the static `.ccbi` reference does
 not rasterise; treating 0.92 as met for those pairs would be false.
+
+## 5. Retail `GameConfiguration.json` key inventory
+
+`Build/audit_parity.py` resolves every `Default Settings - Gameplay`,
+`Default Settings - Controls` and the mass-decay rows of `Offline Mode - Settings`
+from the bundled original IPA and checks them against `OriginalGameplay.swift`.
+Millisecond keys (`*Ms`, `cooldownFor*Button`) compare against `*Seconds` clone
+constants with a 1e-3 scale. Exit code is non-zero on any missing key or value
+drift, so CI fails rather than letting a constant slide.
+
+Current state: **62 retail keys audited, 62 matched, 0 missing, 0 mismatches.**
+
+The pass that produced this closed 21 retail keys the port had never modelled
+(all of them previously hard-coded or absent):
+
+| Retail key | Retail value | Clone constant | Where it now drives |
+| --- | --- | --- | --- |
+| `halfSizeForSplitting` | 0.707106781186547 | `halfSizeForSplitting` | split mass ratio (parent and child both halve) |
+| `timeToSendDirection` / `angleToSendDirection` | 0.04 s / 60 deg | `timeToSendDirectionSeconds`, `angleToSendDirectionDegrees` | online direction throttle |
+| `leaderboardSize` | 5 | `leaderboardSize` | `computeLeaderboardRows` prefix and the party-spot index |
+| `maxFoodSpawnsPerTick` | 100 | `maxFoodSpawnsPerTick` | per-frame pellet respawn cap |
+| `foodPerArenaAreaUnit` / `virusPerArenaAreaUnit` | 1.0005e-05 / 2.5e-07 | `foodPerArenaAreaUnit`, `virusPerArenaAreaUnit` | `arenaFoodCount` / `arenaVirusCount` (`SplitField.c:2099-2102`); offline 625/16 are now derived, not literal |
+| `shotMassEatBackCooldownMs` | 1000 | `shotMassEatBackCooldownSeconds` | ejected-mass grace period |
+| `timeToDieMs` | 2000 | `timeToDieSeconds` | death sequence length |
+| `cooldownForShootButton` / `cooldownForSplitButton` | 60 / 5 ms | `cooldownForShootButtonSeconds`, `cooldownForSplitButtonSeconds` | `ControlsWidget` cooldowns |
+| `domainLoginBonusMass` | 5 | `domainLoginBonusMass` | spawn mass bonus |
+| `emojiDisplayDuration` / `emojiDisplayCooldownDuration` / `maxPriorityEmojisInSelector` / fades | 3 s / 3 s / 3 / 0% | `emojiDisplaySeconds`, `emojiDisplayCooldownSeconds`, `maxPriorityEmojisInSelector`, `emojiFade*Percentage` | emote picker expiry and cooldown |
+| `radiusDecayRate` / `radiusDecayMultiplier` | 0.99998 / 50 | `radiusDecayRate`, `radiusDecayMultiplier` | `applyOfflineMassDecay` (previously literal 50.0) |
+| `mysterySkinGlowInterval` / `mysterySkinEatInterval` / `mysterySkinAnimationFramesToSkip` | 3 / 3 / 2 | same names | mystery-skin shop cadence |
+| `spineTextureCacheCapacity` | 12 | `spineTextureCacheCapacity` | Spine texture cache |
+| `maxCellRadius` / `baseRadiusForAdaptedDecay` / `maxDecayRateForPlayer` / `maxDecayRateForBots` | 1500 / 200 / 0.99922 / 1.0 | `offlineMaxCellRadius`, `offlineBaseRadiusForAdaptedDecay`, `offlineMaxDecayRateForPlayer`, `offlineMaxDecayRateForBots` | mass decay bounds (previously literal 1500/200/0.99922) |
+| `maxNumberOfCellsPerOwnerId` | 16 | `maxNumberOfCellsPerOwnerId` | every split cap (`< 16` literals replaced) |
+| `cellSnapRate` / `aimSnapRate` / `softTouchDistance` / `interpolationModifier` / `aimMinVariationStep` / `aimMinAngleVariationStep` / `useRapidFireMode` | 0.35 / 0.28 / 5 / 1.1 / 0.2 / 0.2 / YES | same names | control feel |
+
+Also corrected in the same pass: `AgarPhysicsCore.mergeDuration` returned an
+invented `30 + mass * 0.02`; retail stores a flat `timeToMergeBackMs` in the
+split block (`sub_100046FE8`, `a1[125]`), so it now returns that constant.
+
+`Tests/AgarParityTests.testRetailGameConfigurationKeysAreModelled` asserts every
+one of these values, so a regression in `OriginalGameplay.swift` fails CI instead
+of drifting unnoticed.

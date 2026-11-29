@@ -14,8 +14,24 @@ enum OriginalGameplay {
     /// `Offline Mode - Settings`: `arenaSizeRatio = 0.5` -> `round(arenaSideLength * sqrt(0.5))` = `7905` (`0x10003f48c`).
     static let offlineArenaSizeRatio: Double = 0.5
     static let offlineArenaSideLength: CGFloat = CGFloat(Int((arenaSideLength * sqrt(offlineArenaSizeRatio)).rounded()))
-    static let offlineFoodCount: Int = 625
-    static let offlineVirusCount: Int = 16
+    /// Arena population per world area unit (`Default Settings - Gameplay`):
+    /// `foodPerArenaAreaUnit` = 1.0005e-05, `virusPerArenaAreaUnit` = 2.5e-07.
+    /// `SplitField.c:2099-2102` turns them into counts with
+    /// `round(virus * side^2)` (`vcvtas`) and `floor(food * side^2)` (`vrndm`).
+    static let foodPerArenaAreaUnit: Double = 1.0005e-05
+    static let virusPerArenaAreaUnit: Double = 2.5e-07
+    /// `roundTiesAway(virusPerArenaAreaUnit * side * side)` — ARM64 `vcvtas_u32_f32`.
+    static func arenaVirusCount(side: Int) -> Int {
+        Int((virusPerArenaAreaUnit * Double(side) * Double(side)).rounded())
+    }
+    /// `floor(foodPerArenaAreaUnit * side * side)` — ARM64 `vrndm_f32` (round toward -inf).
+    static func arenaFoodCount(side: Int) -> Int {
+        Int((foodPerArenaAreaUnit * Double(side) * Double(side)).rounded(.down))
+    }
+    /// Offline world (`Offline Mode - Settings`, `arenaSizeRatio` = 0.5) derived
+    /// from the same retail formulas: 625 pellets, 16 viruses on a 7905 side.
+    static let offlineFoodCount: Int = arenaFoodCount(side: Int(offlineArenaSideLength))
+    static let offlineVirusCount: Int = arenaVirusCount(side: Int(offlineArenaSideLength))
 
     static let baseRadius: Double = 31.6227766016837
     static let minRadiusToShoot: Double = 56.56854249
@@ -42,6 +58,71 @@ enum OriginalGameplay {
     static let splitCellCollideSeconds: TimeInterval = 0.03
     /// `timeToMergeBackMs` = 30000, plus the per-mass term used by the server.
     static let timeToMergeBackSeconds: TimeInterval = 30
+
+    // MARK: - `Default Settings - Gameplay` keys not previously modelled
+    /// `halfSizeForSplitting` = sqrt(0.5). `sub_100046FE8` scales the parent's size
+    /// (`*(cell+12) *= a4`) and creates the new piece at `mass * a4`, so a literal
+    /// split halves both masses (`SplitField.c:2252` reads the key into `a1+496`).
+    static let halfSizeForSplitting: Double = 0.707106781186547
+    /// `timeToSendDirection` = 0.04 s / `angleToSendDirection` = 60 deg: online
+    /// direction-packet throttle in `ControlsWidget` / arena view.
+    static let timeToSendDirectionSeconds: Double = 0.04
+    static let angleToSendDirectionDegrees: Double = 60
+    /// `leaderboardSize` = 5 rows in the HUD leaderboard (`SplitField.c:1252`).
+    static let leaderboardSize: Int = 5
+    /// `maxFoodSpawnsPerTick` = 100 pellets respawned per tick (`SplitField.c:2071`).
+    static let maxFoodSpawnsPerTick: Int = 100
+    /// `shotMassEatBackCooldownMs` = 1000: ejected mass is immune to being eaten
+    /// for one second after it leaves the cell.
+    static let shotMassEatBackCooldownSeconds: TimeInterval = 1.0
+    /// `timeToDieMs` = 2000: death sequence length.
+    static let timeToDieSeconds: TimeInterval = 2.0
+    /// `cooldownForSplitButton` = 5 ms and `cooldownForShootButton` = 60 ms
+    /// (`ControlsWidget` `_splitCooldown` / `_shootCooldown`, `SplitEntry.c:62-86`).
+    static let cooldownForSplitButtonSeconds: TimeInterval = 0.005
+    static let cooldownForShootButtonSeconds: TimeInterval = 0.06
+    /// `domainLoginBonusMass` = 5 spawn mass bonus from a logged-in domain.
+    static let domainLoginBonusMass: Double = 5
+    /// Emote / emoji widget timing: 3 s display, 3 s cooldown, 3 priority emojis
+    /// in the selector, and 0% fade in / out.
+    static let emojiDisplaySeconds: TimeInterval = 3
+    static let emojiDisplayCooldownSeconds: TimeInterval = 3
+    static let maxPriorityEmojisInSelector: Int = 3
+    static let emojiFadeInDurationPercentage: Double = 0
+    static let emojiFadeOutDurationPercentage: Double = 0
+    /// Mystery-skin shop cadence: glow every 3 eats, animation skips 2 frames.
+    static let mysterySkinGlowInterval: Double = 3
+    static let mysterySkinEatInterval: Double = 3
+    static let mysterySkinAnimationFramesToSkip: Int = 2
+    /// `spineTextureCacheCapacity` = 12 cached Spine textures.
+    static let spineTextureCacheCapacity: Int = 12
+    /// `radiusDecayRate` = 0.99998 and `radiusDecayMultiplier` = 50: the mass-decay
+    /// curve used by `sub_10004B844` + `sub_10004BFC8`.
+    static let radiusDecayRate: Double = 0.99998
+    static let radiusDecayMultiplier: Double = 50
+    /// `Offline Mode - Settings` mass decay bounds: decay starts above
+    /// `baseRadiusForAdaptedDecay` = 200 and saturates at `maxCellRadius` = 1500,
+    /// reaching `maxDecayRateForPlayer` = 0.99922 (bots never decay: 1.0).
+    static let offlineBaseRadiusForAdaptedDecay: Double = 200
+    static let offlineMaxCellRadius: Double = 1500
+    static let offlineMaxDecayRateForPlayer: Double = 0.99922
+    static let offlineMaxDecayRateForBots: Double = 1.0
+
+    // MARK: - `Default Settings - Controls`
+    /// Retail control feel: `cellSnapRate` = 0.35, `aimSnapRate` = 0.28,
+    /// `softTouchDistance` = 5, `interpolationModifier` = 1.1,
+    /// `aimMinVariationStep` = 0.2, `aimMinAngleVariationStep` = 0.2,
+    /// `useRapidFireMode` = YES.
+    static let cellSnapRate: Double = 0.35
+    static let aimSnapRate: Double = 0.28
+    static let softTouchDistance: Double = 5
+    static let interpolationModifier: Double = 1.1
+    static let aimMinVariationStep: Double = 0.2
+    static let aimMinAngleVariationStep: Double = 0.2
+    static let useRapidFireMode: Bool = true
+    /// `maxNumberOfCellsPerOwnerId` = 16: hard cap on split pieces per player
+    /// (`GameplaySettings.mMaxPlayerCells`, `SplitEntry.c:48-52`).
+    static let maxNumberOfCellsPerOwnerId: Int = 16
 
     static let scaleFactorForEating: Double = 0.866
     /// Cell must be this much heavier than a virus to eat it (`1 / 0.866^2`).

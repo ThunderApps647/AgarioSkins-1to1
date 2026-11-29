@@ -587,7 +587,7 @@ struct OnlineGameView: View {
                                 SoundManager.shared.play(.menuClick)
                                 activeEmoteAsset = asset
                                 activeEmoteStartedAt = now
-                                activeEmoteExpiresAt = now + 3.0
+                                activeEmoteExpiresAt = now + OriginalGameplay.emojiDisplaySeconds
                                 emoteCooldownUntil = now + 3.0
                                 showEmotePicker = false
                                 emojiToggleCount += 1

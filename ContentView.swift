@@ -4782,7 +4782,7 @@ struct ContentView: View {
             partyActive && (entry.isPlayer || entry.ownerID == playerTeammateOwnerID)
         }
         var rows: [LeaderboardHUDRow] = []
-        for (index, entry) in entries.prefix(5).enumerated() {
+        for (index, entry) in entries.prefix(OriginalGameplay.leaderboardSize).enumerated() {
             rows.append(LeaderboardHUDRow(rank: index + 1, name: entry.label,
                                           isPlayer: entry.isPlayer,
                                           isPartyMember: inParty(entry)))
@@ -4790,7 +4790,7 @@ struct ContentView: View {
         // Below the top 5: up to 3 spots for party members (you and/or teammates,
         // in rank order). Outside a party this is just your own row, as before.
         var extraSpots = 0
-        for (index, entry) in entries.enumerated() where index >= 5 && extraSpots < 3 {
+        for (index, entry) in entries.enumerated() where index >= OriginalGameplay.leaderboardSize && extraSpots < 3 {
             guard entry.isPlayer || (partyActive && entry.ownerID == playerTeammateOwnerID) else { continue }
             rows.append(LeaderboardHUDRow(rank: index + 1, name: entry.label,
                                           isPlayer: entry.isPlayer,
@@ -5127,8 +5127,8 @@ struct ContentView: View {
                                 SoundManager.shared.play(.menuClick)
                                 activeEmoteAsset = asset
                                 activeEmoteStartedAt = now
-                                activeEmoteExpiresAt = now + 3.0
-                                emoteCooldownUntil = now + 3.0
+                                activeEmoteExpiresAt = now + OriginalGameplay.emojiDisplaySeconds
+                                emoteCooldownUntil = now + OriginalGameplay.emojiDisplayCooldownSeconds
                                 showEmotePicker = false
                                 emojiToggleCount += 1
                             }
@@ -5472,7 +5472,7 @@ struct ContentView: View {
                         }
                     }
                 }
-                if foodsEaten > 0 { foodManager.spawn(count: foodsEaten) }
+                if foodsEaten > 0 { foodManager.spawn(count: min(foodsEaten, OriginalGameplay.maxFoodSpawnsPerTick)) }
                 
                 // Food changes only targetMass. Rebuild indices only when cell eating actually
                 // removed/spawned array elements; otherwise the post-movement snapshot remains
@@ -6760,7 +6760,7 @@ struct ContentView: View {
                                     teammateTotalMass: CGFloat,
                                     playerLargestMass: CGFloat,
                                     playerTotalMass: CGFloat) -> Int {
-        guard brainMass >= 40, teammateCellCount < 16, playerLargestMass > 0 else {
+        guard brainMass >= 40, teammateCellCount < OriginalGameplay.maxNumberOfCellsPerOwnerId, playerLargestMass > 0 else {
             return 0
         }
         
@@ -6768,7 +6768,7 @@ struct ContentView: View {
         var projectedCount = max(1, teammateCellCount)
         var projectedPieceMass = brainMass
         while maxPasses < 3,
-              projectedCount < 16,
+              projectedCount < OriginalGameplay.maxNumberOfCellsPerOwnerId,
               projectedPieceMass >= 40 {
             projectedCount = min(16, projectedCount * 2)
             projectedPieceMass *= 0.5
@@ -7010,7 +7010,7 @@ struct ContentView: View {
             
             if run.botSplitsRemaining > 0,
                now >= run.nextBotSplitAt,
-               teammateCellCount < 16,
+               teammateCellCount < OriginalGameplay.maxNumberOfCellsPerOwnerId,
                botCells[brainIndex].targetMass >= 40,
                botCells[brainIndex].aiSplitCooldown <= 0 {
                 // Three presses describe a forward arc (-24°, 0°, +24°). It creates the
@@ -9726,7 +9726,7 @@ struct ContentView: View {
                     // once the payload actually lands on the player
                     let splitReach = myR * 3.6 + 200
                     if dist > 1, dist < splitReach, botCells[brainIdx].aiFeedCooldown <= 0 {
-                        if myCells < 16, brain.targetMass >= 40 {
+                        if myCells < OriginalGameplay.maxNumberOfCellsPerOwnerId, brain.targetMass >= 40 {
                             executeSplit(on: &botCells, for: oid,
                                          direction: .zero, toward: pCenter)
                             botCells[brainIdx].aiFeedCooldown = 0.12
@@ -10297,7 +10297,7 @@ struct ContentView: View {
     }
     
     private func performOptimizedMassCollisions(nowTS: TimeInterval, index: CellIndex) {
-        let gracePeriod: TimeInterval = 1.0
+        let gracePeriod: TimeInterval = OriginalGameplay.shotMassEatBackCooldownSeconds
         
         // --- 1. Flying mass vs cells, then viruses ---
         // One reverse walk preserves the old priority (cells first, virus second) while
@@ -10708,7 +10708,7 @@ struct ContentView: View {
         let currentCount = eligible.count
         
         for item in eligible {
-            if currentCount + newCells.count < 16 && cells[item.index].targetMass >= 36 {
+            if currentCount + newCells.count < OriginalGameplay.maxNumberOfCellsPerOwnerId && cells[item.index].targetMass >= 36 {
                 let index = item.index
                 let newMass = cells[index].targetMass / 2
                 // ValueMap timeToMergeBackMs = 30000; there is no mass term in the
@@ -11450,7 +11450,7 @@ struct ContentView: View {
     private func fireMacro() { feedMass(times: macroBullets) }
     
     private func canSplit() -> Bool {
-        guard playerCells.count < 16 else { return false }
+        guard playerCells.count < OriginalGameplay.maxNumberOfCellsPerOwnerId else { return false }
         return playerCells.contains(where: { $0.targetMass >= 36 })
     }
     
@@ -11590,7 +11590,7 @@ struct ContentView: View {
         self.lastCameraCellCount = playerCells.count
     }
     
-    private func spawnInitialFood() { foodManager.spawn(count: 625) }
+    private func spawnInitialFood() { foodManager.spawn(count: OriginalGameplay.offlineFoodCount) }
     
     /// Random virus replacements must not materialize on top of ejected mass. Besides looking
     /// wrong, the entire settled bucket could be swallowed in one collision pass. This path is

@@ -12,9 +12,12 @@ enum AgarPhysicsCore {
         return CGFloat(OriginalGameplay.velocityMultiplier * pow(r, OriginalGameplay.inputFactorPow) * OriginalGameplay.baseVelocityCompensation)
     }
 
+    /// `timeToMergeBackMs` = 30000: the split-blocked countdown is a flat 30 s in the
+    /// retail client — `sub_100046FE8` stores `timeToMergeBackMs` (`SplitField.c:2281`,
+    /// `a1[125]`) with no mass term.
     @inline(__always)
     static func mergeDuration(forNewCellMass mass: CGFloat) -> Double {
-        return 30.0 + Double(mass) * 0.02
+        OriginalGameplay.timeToMergeBackSeconds
     }
 
     /// Places the new split piece one mitosis offset along `direction`.
@@ -108,11 +111,14 @@ enum AgarPhysicsCore {
         // `sub_10004B844` + `sub_10004BFC8`: linear rate interpolation over
         // [baseRadiusForAdaptedDecay (200), maxCellRadius (1500)] with radiusDecayMultiplier = 50.
         let r = Double(max(mass, 1.0)).squareRoot() * 10.0
-        guard r > 200.0 else { return mass }
-        let t = max(0.0, r - 200.0) / (1500.0 - 200.0)
-        let maxRate = isPlayer ? 0.99922 : 1.0
-        let rate = 0.99998 + (maxRate - 0.99998) * t
-        let factor = pow(rate, 2.0 * 50.0 * Double(dt))
+        guard r > OriginalGameplay.offlineBaseRadiusForAdaptedDecay else { return mass }
+        let t = max(0.0, r - OriginalGameplay.offlineBaseRadiusForAdaptedDecay)
+            / (OriginalGameplay.offlineMaxCellRadius - OriginalGameplay.offlineBaseRadiusForAdaptedDecay)
+        let maxRate = isPlayer ? OriginalGameplay.offlineMaxDecayRateForPlayer
+                              : OriginalGameplay.offlineMaxDecayRateForBots
+        let rate = OriginalGameplay.radiusDecayRate
+            + (maxRate - OriginalGameplay.radiusDecayRate) * t
+        let factor = pow(rate, 2.0 * OriginalGameplay.radiusDecayMultiplier * Double(dt))
         return max(CGFloat(10.0), mass * CGFloat(factor))
     }
 
