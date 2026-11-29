@@ -2088,7 +2088,11 @@ struct ConsumedPickupAnimation {
     var position: CGPoint
     var scale: CGFloat = 1.0
     var alpha: CGFloat = 1.0     // v5.8.7: fades 1 → 0 as the pellet is pulled in
-    var age: CGFloat = 0         // v5.8.7: ingestion timer (~120 ms hard cap)
+    var age: CGFloat = 0         // ingestion timer (see eatDuration)
+    /// Where the pickup was sitting when it was captured; the glide is evaluated
+    /// from here every frame so it accelerates into the cell instead of covering
+    /// most of the distance on the first frame.
+    var origin: CGPoint = .zero
     let eaterCellID: UUID
 }
 
@@ -2120,22 +2124,22 @@ func updateConsumedPickupAnimations(_ animations: inout [ConsumedPickupAnimation
     var i = animations.count - 1
     while i >= 0 {
         if let targetPos = allPositions[animations[i].eaterCellID] {
+            if animations[i].origin == .zero { animations[i].origin = animations[i].position }
             animations[i].age += dt
-            let dx = targetPos.x - animations[i].position.x
-            let dy = targetPos.y - animations[i].position.y
-            let dist = sqrt(dx * dx + dy * dy)
-            
-            let eatDuration: CGFloat = 0.12
-            let remaining = max(0.001, eatDuration - animations[i].age)
-            if animations[i].age >= eatDuration || dist < 4.0 {
+            let eatDuration: CGFloat = 0.11
+            let t = min(1.0, animations[i].age / eatDuration)
+            if t >= 1.0 {
                 animations.swapAt(i, animations.count - 1)
                 animations.removeLast()
             } else {
-                let frac = min(1.0, dt / remaining)
-                animations[i].position.x += dx * frac
-                animations[i].position.y += dy * frac
+                // Ease-in: the pickup is released slowly at the rim and accelerates
+                // toward the cell centre, which is what reads as a suck-in rather
+                // than a teleport.
+                let eased = t * t
+                animations[i].position.x = animations[i].origin.x + (targetPos.x - animations[i].origin.x) * eased
+                animations[i].position.y = animations[i].origin.y + (targetPos.y - animations[i].origin.y) * eased
                 animations[i].scale = 1.0
-                animations[i].alpha = 1.0
+                animations[i].alpha = t < 0.7 ? 1.0 : max(0.0, 1.0 - (t - 0.7) / 0.3)
             }
         } else {
             animations.swapAt(i, animations.count - 1)
@@ -10758,9 +10762,15 @@ struct ContentView: View {
                 // impulse even when arena bounds clamp the spawn point. Re-aiming
                 // along parent->child made border splits fire backwards.
                 
+                // sub_100046FE8 gives the new piece the split impulse: it leaves the
+                // parent already moving and decelerates, instead of being teleported
+                // into place and sitting there (which read as a rigid snap).
+                let launchVelocity = CGSize(
+                    width: cells[index].velocity.width + launchDirection.width * ejectionForce * 0.35,
+                    height: cells[index].velocity.height + launchDirection.height * ejectionForce * 0.35)
                 var newCell = PlayerCell(
                     ownerID: cells[index].ownerID,
-                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: cells[index].velocity,
+                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: launchVelocity,
                     mergeTimer: dynamicMergeTime, canMerge: false, splitTimer: 1.0, color: cells[index].color,
                     name: cells[index].name, skinName: cells[index].skinName, isBot: cells[index].isBot,
                     isFeedBot: cells[index].isFeedBot, aiSkillTier: cells[index].aiSkillTier
@@ -11065,12 +11075,17 @@ struct ContentView: View {
                     // child is moved/clamped, matching AgarCell::eatVirus.
                     let spawn = split.child
                     let launch = direction
+                    // eatVirus throws every piece outward; without the impulse the
+                    // pop just snapped the pieces into place.
+                    let virusPopVelocity = CGSize(
+                        width: parentVelocity.width + launch.width * CGFloat(OriginalGameplay.splitImpulsePerSecond) * 0.55,
+                        height: parentVelocity.height + launch.height * CGFloat(OriginalGameplay.splitImpulsePerSecond) * 0.55)
                     var newCell = PlayerCell(
                         ownerID: botCells[action.cellIndex].ownerID,
                         position: spawn,
                         mass: childMass,
                         targetMass: childMass,
-                        velocity: parentVelocity,
+                        velocity: virusPopVelocity,
                         mergeTimer: 30.0,
                         canMerge: false,
                         splitTimer: 1.0,
@@ -14476,10 +14491,14 @@ struct PlayerArrow: View {
                     .frame(width: arrowW, height: arrowH)
                     .rotationEffect(Angle(radians: angle))
             } else {
+                // The fallback sprite is not a template image, so foregroundColor()
+                // alone did nothing and the arrow kept the artwork's own dark fill
+                // (it looked "stuck in dark mode"). Force a template render.
                 Image("arrow")
+                    .renderingMode(.template)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 24, height: 28)
+                    .frame(width: arrowW, height: arrowH)
                     .foregroundColor(.white)
                     .rotationEffect(Angle(radians: angle + Double.pi / 2))
             }

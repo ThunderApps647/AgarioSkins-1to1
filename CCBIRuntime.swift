@@ -2011,7 +2011,16 @@ private struct CCBINodeRenderer: View {
         let spec = resolveLabelTextAndFont()
         let fc = normalizedRGBA(node.props["fontColor"])
         let cc = normalizedRGBA(node.props["color"])
-        let baseColor = Color(red: fc.r * cc.r, green: fc.g * cc.g, blue: fc.b * cc.b, opacity: fc.a * cc.a)
+        // Retail labels carry their own fontColor; the node "color" is only the
+        // tint. Multiplying the two turned every label whose node tint is a dark
+        // grey (the pause popup and most HUD captions) into near-invisible text.
+        let hasFontColor: Bool = {
+            if case .rgba = node.props["fontColor"] { return true }
+            return false
+        }()
+        let baseColor = hasFontColor
+            ? Color(red: fc.r, green: fc.g, blue: fc.b, opacity: fc.a * cc.a)
+            : Color(red: cc.r, green: cc.g, blue: cc.b, opacity: cc.a)
         let textColor = context.scopedLookup(context.labelColorOverrides, varName: node.varName) ?? baseColor
 
         var outlineColor: Color? = nil
