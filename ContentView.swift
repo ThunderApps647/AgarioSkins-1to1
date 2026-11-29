@@ -10878,7 +10878,10 @@ struct ContentView: View {
     
     private func updateCellDeformation(dt: CGFloat, viewportSize: CGSize) {
         let worldSize: CGFloat = OriginalGameplay.offlineArenaSideLength
-        let softBodyZoom = OriginalGameplay.softBodyZoom(for: viewportSize)
+        // Retail multiplies the radius by the LIVE camera zoom (`-[self zoom]`
+        // forwards to the arena's `_zoom`, which is the interpolated
+        // `_cameraScale`), so ring resolution tracks the camera - it is not a
+        // fixed per-viewport value. Same `zoomLevel` the renderer uses.
         AgarPhysicsCore.deformArena(
             playerCells: &playerCells,
             botCells: &botCells,
@@ -10886,7 +10889,7 @@ struct ContentView: View {
             visibleWorldRect: visibleWorldRect,
             worldSize: worldSize,
             dt: dt,
-            cocosZoom: softBodyZoom
+            cocosZoom: zoomLevel
         )
     }
     

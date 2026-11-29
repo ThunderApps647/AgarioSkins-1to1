@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import Metal
 import MetalKit
 import SwiftUI
@@ -870,7 +870,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 if let st = box.massManager?.renderStyle(for: sid) {
                     let ro = (shotR + 5.0) * sc * zoomPx
                     let ri = max(1.0, (shotR * (shotR - 5.0) / (shotR + 5.0)) * sc * zoomPx)
-                    let segs = max(7, min(1000, Int(floor(max(1, shotR * box.softBodyZoom)))))
+                    let segs = max(7, min(1000, Int(floor(max(1, shotR * box.zoom)))))
                     appendDiskFan(cx: sx, cy: sy, radius: ro, count: segs, color: rgba(st.borderColor, alphaMultiplier: a))
                     appendDiskFan(cx: sx, cy: sy, radius: ri, count: segs, color: rgba(st.color, alphaMultiplier: a))
                 }
@@ -916,7 +916,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         let nowTS = box.renderTime ?? CACurrentMediaTime()
         let rOutShot = (shotR + 5.0) * zoomPx
         let rInShot = max(1.0, (shotR * (shotR - 5.0) / (shotR + 5.0)) * zoomPx)
-        let segsShot = max(7, min(1000, Int(floor(max(1, shotR * box.softBodyZoom)))))
+        let segsShot = max(7, min(1000, Int(floor(max(1, shotR * box.zoom)))))
 
         var drawables: [RenderEntity] = []
         drawables.reserveCapacity(box.tokens.count + box.playerCells.count + box.botCells.count + box.animatingEatenCells.count + box.viruses.count + 64)
@@ -1004,7 +1004,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // camera zooms out and gains them as it closes in. It was pinned at a
                 // flat 8 here, so pellets never changed shape with zoom at all. Same
                 // formula the ejected-mass and cell paths already use.
-                let pelletSegs = max(7, min(1000, Int(floor(max(1, Float(tok.radius) * box.softBodyZoom)))))
+                let pelletSegs = max(7, min(1000, Int(floor(max(1, Float(tok.radius) * box.zoom)))))
                 appendDiskFan(cx: sx, cy: sy,
                               radius: Float(tok.radius) * zoomPx,
                               count: pelletSegs,
@@ -1066,9 +1066,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     // (camera zoom x pixel scale), so the virus count moved with the
                     // camera and sat several times above retail's 84
                     // (100.01 virusBaseRadius x ~0.845 phone window height). Same
-                    // `softBodyZoom` the cell, pellet and ejected-mass paths use, and the
+                    // `box.zoom` the cell, pellet and ejected-mass paths use, and the
                     // same even rounding.
-                    var rawCount = Int(floor(max(1, rW * box.softBodyZoom)))
+                    var rawCount = Int(floor(max(1, rW * box.zoom)))
                     rawCount += rawCount & 1
                     let vCount = max(30, min(1000, rawCount))
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
@@ -1089,7 +1089,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let rW = baseRadius * spawn
                 // calcCellVertexCount fallback before the soft-body arrays exist.
                 let minPoints = baseRadius <= 20.0 ? 7 : 10
-                let segCount = max(minPoints, min(1000, Int(floor(max(1, baseRadius * box.softBodyZoom)))))
+                let segCount = max(minPoints, min(1000, Int(floor(max(1, baseRadius * box.zoom)))))
                 // SoftBodyCellView::drawOutlineWithVertices (0x1003a5064): outline at the
                 // collision radius, then the party ring 5 points inside.
                 // drawFillingWithVertices (0x1003a528c) paints an inner disc 10 points inside.
