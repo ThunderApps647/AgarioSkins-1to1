@@ -10799,6 +10799,9 @@ struct ContentView: View {
                 // carries the launch at exactly retail's magnitude; the steering step in the
                 // movement loop is suppressed while an impulse is live, so the two terms do
                 // not add up to double retail's speed.
+                // Retail's own speed function at the child's new radius - this is the
+                // `sub_100047320` value, verified against the binary by emulation.
+                let launchSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(visualRadius)))
                 let launchVelocity = CGSize(
                     width: launchDirection.width * launchSpeed,
                     height: launchDirection.height * launchSpeed)
@@ -11114,16 +11117,13 @@ struct ContentView: View {
                     // child is moved/clamped, matching AgarCell::eatVirus.
                     let spawn = split.child
                     let launch = direction
-                    // `0x10004f3a8` calls the same `sub_100046E74` -> `sub_100046FE8`
-                    // as a normal split (with w2 = 1 for the uniform random angle), so
-                    // eatVirus children get the same launch: the standard cell speed at
-                    // their own radius along their own angle. No boost impulse.
-                    // Retail still gives each child its own speed field - `sub_100047320` at the
-                    // child's radius (`speed(forRadius: childRadius)`) - but that is the
-                    // `+0x18` term the Swift movement loop already applies through
-                    // `cachedMovementSpeed`. Same rule as the player split: `sub_10004615c`
-                    // leaves `+0x38` NULL, so the integrator adds no impulse.
-                    let _ = OriginalGameplay.speed(forRadius: Double(childRadius))
+                    // `0x10004f3a8` calls the same `sub_100046E74` -> `sub_100046FE8` as a normal
+                    // split (with w2 = 1 for the uniform random angle), so eatVirus children
+                    // get the same launch: the standard cell speed at their own radius along
+                    // their own angle. Same rule as the player split - `sub_10004615c` leaves
+                    // `+0x38` NULL so the integrator adds no impulse, and the steering step is
+                    // suppressed while the launch is live.
+                    let virusPopSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(childRadius)))
                     var newCell = PlayerCell(
                         ownerID: botCells[action.cellIndex].ownerID,
                         position: spawn,
