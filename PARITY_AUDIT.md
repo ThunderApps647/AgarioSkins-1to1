@@ -179,35 +179,67 @@ Swift to float32 precision:
 
 Both formulas are therefore binary-exact, not approximations.
 
-## 8. OPEN - split child launch speed (needs emulation, not a guess)
+## 8. Split / virus-pop child launch speed - resolved by emulation
 
-Decompiled `sub_100046FE8` (`SplitField.c:2841-2932`) builds the split child as:
+**Resolved.** `Build/emulate_split_launch.py` disassembles `sub_100046FE8`
+(`0x100046FE8`) and `sub_100047320` (`0x100047320`) out of the retail Mach-O,
+builds the arena config from the layout recovered by `Build/find_split_config.py`
+(offset -> config key, table below) and **executes the real function** in Unicorn.
 
-| Field | Retail | Swift |
+### Arena config struct layout (byte offset -> config key)
+
+| Offset | Key | Value | Offset | Key | Value |
+| --- | --- | --- | --- | --- | --- |
+| 0x07C | velocityMultiplier | 106.06601717 | 0x1F0 | halfSizeForSplitting | 0.707106781186547 |
+| 0x080 | inputFactorPow | -0.45 | 0x1F4 | timeToMergeBackMs | 30000 |
+| 0x08C | splitCellColideMs | 30 | 0x1FC | mitosisPositionFactor | 20 |
+| 0x0EC | velocityMultiplierAdvantage | 1.3 | 0x1A8 | virusPerArenaAreaUnit | 2.5e-07 |
+| 0x0F0 | velocityMultiplierGlobal | 0.8 | 0x1AC | foodPerArenaAreaUnit | 1.0005e-05 |
+| 0x0F4 | velocityMaximum | 30 | 0x1B0 | elipticalFoodPerArenaAreaUnit | 8e-06 (Solo) |
+| 0x100 | velocityFunctionUpperLimit | 50 | 0x1B8 | maxFoodSpawnsPerTick | 100 |
+| 0x104 | velocityFunctionGrowthFactor | 0.05 | 0x1CC | directionAngleVariation | 0.2 |
+| 0x108 | velocityFunctionSteepnessFactor | 0.42 | 0x1D0 | spawnFoodVelocityVariation | 0.2 |
+| 0x018/0x054/0x068 | arenaSideLength / minVelocityToMove / radiusDecayMultiplier | 11180 / 0.01 / 50 | 0x1F8 | virusSplitRadius | 141.421356237 |
+| 0x044 | updateCyclePausedInterval | 250 | 0x200 | maxNumberOfCellsPerOwnerId | 16 |
+
+### What `sub_100046FE8` does (disassembled, no guesswork)
+
+| Field | Retail instruction | Swift |
 | --- | --- | --- |
-| child size | `parentSize * halfSizeForSplitting` (0.7071) | `targetMass / 2` (equivalent: mass halves) |
-| spawn position | `parentPos + parentFacing * mitosisPositionFactor` | same |
-| split immunity | `splitCellCollideMs` (30 ms) | `splitCellCollideSeconds` |
-| merge block | `timeToMergeBackMs` (30000 ms) | 30 s flat |
-| child speed | `sub_100047320(a1, &cell, newSize)` | `parentVelocity + dir * splitImpulsePerSecond * 0.35` **plus** `dir * splitImpulsePerSecond` |
+| child size | `parentSize(+0xc) * s0(halfSizeForSplitting)` | `targetMass / 2` (equivalent: mass halves) |
+| child spawn | `parentPos(+0x10) + parentFacing(+0x24) * (float)arena[0x1fc]` | same |
+| child heading | `stp s9, s8, [child+0x24]` (dirX, dirY) | `launchDirection` |
+| child speed | `*(child+0x18) = sub_100047320(arena, &child, childSize)` | **now** `speed(forRadius: childRadius)` |
+| split immunity | `child->+0x78 = now + splitCellCollideMs * 1e6 ns` | `splitCellCollideSeconds` |
+| merge block | ctor arg `&arena->+0x1f4` (`timeToMergeBackMs`) | 30 s flat |
+| parent | `parent->size *= halfSizeForSplitting` only | same |
+| boost impulse | **none on either piece** | was `parentVel + dir*2000*0.35` then `+= dir*2000` |
 
-The last row is the open item. `sub_100047320` (`SplitCreate.c:206-255`) returns
-`fminf(a1[61], maxV * (1 - exp(-k * powf(r, a1[66]))) * a1[60])` for game type 6
-and `powf(radius, a1[32])`-shaped code otherwise; `0x100B04F10` is `fminf`
-(confirmed by the stub in `unicorn_emulate_vectors.py`), and `a1[61]` holds
-`onSplitVelocity`. That reads as a *speed* near the normal steering speed of the
-new radius (~315 units/s for a mass-20 child), not a 2700-unit impulse
-(`splitImpulsePerSecond` = `onSplitVelocity * baseVelocityCompensation` = 2000,
-times 1.35). The 300-tick golden fixture agrees that the **parent** takes no
-speed change at a split (tick 85: velocity stays 0, constant steering speed
-either side), but it only tracks the flock centre, so the child's own launch
-magnitude is not observable there.
+`sub_100047320` classic branch (game type != 6, `0x100047408`) is literally
+`velocityMultiplier * powf(radius, inputFactorPow)`:
+`ldp s9, s1, [x19,#0x7c]` (velocityMultiplier, inputFactorPow) ->
+`bl powf` -> `fmul s0, s9, s0`. Emulated for parent masses 10..20000 it matches
+that formula with worst relative error **8.9e-08** (float32 precision). The Solo
+Levelling branch (game type == 6) is
+`min(50 * (1 - exp(-0.05 * size^0.42)) * advantage * global, 30)`.
 
-Status: **not changed this pass.** Changing it without emulating the real
-function would trade a known feel for an unverified number. `sub_100047320` is
-small and the arena-config struct it reads is filled by the config init that
-`SplitField.c:1900-2400` decompiles, so the next pass should emulate that init
-and then call `0x100047320` directly, and only then replace the
-`0.35 + 1.0` composition in `ContentView.executeSplit` / `performSplit`. The
-visual guard (`08_AnimStrip_SplitAndVirusPop`) decides whether the change is
-correct. Recorded here so it cannot silently slide.
+`0x10004f3a8` (`AgarCell::eatVirus`) calls the same `sub_100046E74` ->
+`sub_100046FE8` with `w2 = 1` (uniform random angle per child), so virus-pop
+children get the same launch, not a separate impulse.
+
+### Change shipped
+
+`ContentView.executeSplit`, both virus-pop paths (bot and player) now launch the
+child at `OriginalGameplay.speed(forRadius: childRadius)` along its heading, i.e.
+~393 u/s for a mass-18 child instead of 2700 u/s, and the parent keeps its
+velocity. `updateCellState`'s mass decay now reads
+`radiusDecayRate`/`radiusDecayMultiplier`/`offlineBaseRadiusForAdaptedDecay`/
+`offlineMaxCellRadius`/`offlineMaxDecayRateForPlayer` instead of literals
+(20/130/100/0.99998/0.99922 - same values, one source).
+
+`Tests/AgarParityTests/testRetailSplitLaunchSpeedMatchesEmulatedBinary` loads
+`Tests/AgarParityTests/Fixtures/AgarSplitLaunchVectors.json` (written by the
+emulator) and asserts for every vector that `childSize == radius(parentMass) *
+halfSizeForSplitting`, that `binaryRaw == velocityMultiplier * pow(childSize,
+inputFactorPow)`, and that `speed(forRadius: childSize) == binaryRaw *
+baseVelocityCompensation`.
