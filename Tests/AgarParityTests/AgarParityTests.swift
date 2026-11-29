@@ -61,17 +61,6 @@ private struct GoldenVectors: Decodable {
         let expectedInputDist: Double
         let expectedWorldReach: Double
     }
-    struct SplitLaunchVec: Decodable {
-        let parentMass: Double
-        let childSize: Double
-        let binaryRaw: Double
-        let binaryScaled: Double
-        let formula: Double
-    }
-    struct SplitLaunchFixture: Decodable {
-        let halfSizeForSplitting: Double
-        let splitLaunchVectors: [SplitLaunchVec]
-    }
 
     let metadata: Metadata
     let massSpeedMergeVectors: [MassSpeedMerge]
@@ -81,6 +70,21 @@ private struct GoldenVectors: Decodable {
     let impulseDecayVectors: [ImpulseDecayVec]
     let joystickVectors: [JoystickVec]
     let cameraZoomVectors: [CameraZoomVec]
+}
+
+/// Emulated split-launch vectors (`Build/emulate_split_launch.py`): the retail
+/// `sub_100047320` return for the child radius produced by `sub_100046FE8`.
+private struct SplitLaunchVec: Decodable {
+    let parentMass: Double
+    let childSize: Double
+    let binaryRaw: Double
+    let binaryScaled: Double
+    let formula: Double
+}
+
+private struct SplitLaunchFixture: Decodable {
+    let halfSizeForSplitting: Double
+    let splitLaunchVectors: [SplitLaunchVec]
 }
 
 final class AgarParityTests: XCTestCase {
