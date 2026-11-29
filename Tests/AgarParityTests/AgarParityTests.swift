@@ -435,6 +435,7 @@ final class AgarParityTests: XCTestCase {
     /// white there, so the question is whether the node is *drawn*. Rendering the
     /// bare scene - no white backdrop, no tabs, no cards - isolates the CCBI
     /// renderer from the app's overlay and answers it either way.
+    @MainActor
     func testMenuShopSkinsBodyPanelRenders() throws {
         let size = CGSize(width: 874, height: 402)
         let s = OriginalGameplay.uiScale(for: size)
