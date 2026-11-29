@@ -693,13 +693,18 @@ extension AgarPhysicsCore {
 
             let oldDisp = cells[i].vertexDisplacements
             var disp = oldDisp
+            // Idle border wobble. Retail's silhouette is never perfectly still: every
+            // vertex carries a small random impulse each tick, damped by 0.7 per tick and
+            // 3-tap smoothed, so the edge shimmers continuously when nothing is touching
+            // the cell. A previous pass removed this term on the assumption that retail
+            // only displaces a vertex on contact; the arena reads as rigid plastic without
+            // it. Amplitude scales with radius: 0.5 above 18 world units, 0.15 below.
+            let noiseAmp: CGFloat = visualRadius > 18.0 ? 0.5 : 0.15
             for k in 0..<vertexCount {
                 let prev = oldDisp[(k - 1 + vertexCount) % vertexCount]
                 let next = oldDisp[(k + 1) % vertexCount]
-                // No idle jitter: retail only displaces a vertex when something actually
-                // touches the silhouette (collision push below) or the arena wall. A
-                // per-frame random term made every cell breathe non-stop.
-                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay))
+                let jitter = (CGFloat.random(in: -0.5...0.5) * noiseAmp) * stepScale
+                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay + jitter))
                 disp[k] = (prev + next + relaxed * 8.0) / 10.0
             }
 
@@ -833,10 +838,11 @@ extension AgarPhysicsCore {
             for k in 0..<vertexCount {
                 let prev = oldDisp[(k - 1 + vertexCount) % vertexCount]
                 let next = oldDisp[(k + 1) % vertexCount]
-                // No idle jitter: retail only displaces a vertex when something actually
-                // touches the silhouette (collision push below) or the arena wall. A
-                // per-frame random term made every cell breathe non-stop.
-                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay))
+                // Idle wobble, same rule as cells: retail's virus silhouette shimmers
+                // continuously. Amplitude keyed to the virus radius.
+                let noiseAmp: CGFloat = viruses[i].radius > 18.0 ? 0.5 : 0.15
+                let jitter = (CGFloat.random(in: -0.5...0.5) * noiseAmp) * stepScale
+                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay + jitter))
                 disp[k] = (prev + next + relaxed * 8.0) / 10.0
             }
 
