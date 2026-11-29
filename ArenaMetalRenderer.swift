@@ -1074,25 +1074,23 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 //   outline at (r + 10) / r, body fill at (r + 5) / r.
                 // drawFillingWithVertices (0x1003a528c) then paints an inner disc at (r - 10) / r.
                 let isSmall = baseRadius <= 18.0
-                // Fixed screen-point outline, matching the retail capture (contour
-                // grows the polygon by 6 pt, the translucent band by 3 pt, and the
-                // opaque core is inset by 6 pt). The old 10/5/10 ring read as a
-                // "super big border" next to the shipped build.
-                // Retail's untextured contour is a thin ring: 3 pt of border around the
-                // body, not the 6 pt outline plus 3 pt translucent band that still read
-                // as an extra border on non-skin cells.
-                // The contour is the cell's *outer* edge: it is drawn at the collision
-                // radius and the body is inset by the rim. drawOutlineWithVertices grows
-                // the contour by (r*zoom + 10)/(r*zoom), i.e. ten screen points, but a
-                // flat ten-point rim on a freshly spawned cell (r ~ 16-25) is half its
-                // radius, which read as the border "changing thickness" between bots.
-                // Cap it at 12% of the radius so every cell shows the same 10 pt rim.
-                let rimWorld: Float = min(10.0 / max(0.01, ptZoom), baseRadius * 0.12)
-                let borderOff: Float = 0.0
-                let bodyOff: Float = -rimWorld
-                // drawFillingWithVertices paints the opaque core at the same inset as
-                // the body; at scale 1.0 it would paint straight over the rim again.
-                let innerScale: Float = max(0.0, 1.0 - rimWorld / max(0.001, baseRadius))
+                // Retail passes, `SoftBodyCellView::drawCustom` (0x1003a4654), decompiled and
+                // recorded in PARITY_AUDIT.md section 1:
+                //   1. `drawOutlineWithVertices` (0x1003a5064) at `(r + 10)/r`
+                //   2. body colour band at `(r + 5)/r` with alpha `0x83` (131/255)
+                //   4. `drawFillingWithVertices` (0x1003a528c): local players get
+                //      `0xC0C0C0` at alpha*0.75 over the full radius, everyone else
+                //      gets `(r - 10)/r` in the cell's own colour.
+                // An earlier "thin cell contour" pass replaced these with
+                // `borderOff = 0` / `bodyOff = -rim` / a 12%-of-radius cap and a flat
+                // opaque body, which is why every cell lost its 10 pt rim and the
+                // body band stopped matching the decompiled alpha. The retail
+                // geometry is restored here.
+                let borderOff: Float = 10.0
+                let bodyOff: Float = 5.0
+                let bodyBandAlpha: Float = 0x83 / 255.0
+                // (r - 10)/r for the non-local fill.
+                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1126,16 +1124,25 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - 3.0 / max(0.01, ptZoom) * spawn) * zoomPx),
                                       count: segCount, color: innerCol)
                     }
-                    // A party cell without a skin still gets the (r - 10) body fill from
-                    // drawFillingWithVertices; with a skin the original skips the body
-                    // pass entirely and the skin covers the party disc.
+                    // A party cell without a skin still gets its drawFillingWithVertices fill; with
+                    // a skin the original skips the fill pass and the skin covers the
+                    // party disc. Same retail rule as the non-party path: the local
+                    // player's own cell gets the 0xC0C0C0 wash over the full radius,
+                    // a teammate cell gets (r - 10)/r in its own colour.
                     if skinTex == nil {
+                        let partyLocal = isLocal
+                        let partyFill = partyLocal
+                            ? SIMD4<Float>(0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, fillSIMD.w * 0.75)
+                            : fillSIMD
+                        let partyScale: Float = partyLocal ? 1.0 : innerScale
                         if c.deformedVertices.count >= 8 {
-                            appendScaledFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
-                                            scale: innerScale * spawn, color: fillSIMD)
+                            let pv = partyScale >= 0.999 ? c.deformedVertices
+                                : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(partyScale))
+                            appendScaledFan(cx: sx, cy: sy, verts: pv, zoomPx: zoomPx,
+                                            scale: spawn, color: partyFill)
                         } else {
-                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerScale * spawn * zoomPx),
-                                          count: segCount, color: fillSIMD)
+                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * partyScale * spawn * zoomPx),
+                                          count: segCount, color: partyFill)
                         }
                     }
                     flushSolid(enc: enc, viewportSize: vpPx)
@@ -1149,10 +1156,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         }
                     } else {
                         let borderSIMD = SIMD4<Float>(rgba(c.borderColor).x, rgba(c.borderColor).y, rgba(c.borderColor).z, fillSIMD.w)
-                        // The (r + 5) body pass is the cell's opaque fill, not a
-                        // translucent wash: the visible rim is only the band between
-                        // (r + 5) and the (r + 10) outline.
-                        let bodyBandSIMD = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, fillSIMD.w)
+                        // Pass 2: the body colour band at (r + 5)/r, alpha 0x83, so the
+                        // visible rim is the band between (r + 5) and the (r + 10) outline.
+                        let bodyBandSIMD = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, fillSIMD.w * bodyBandAlpha)
                         let drawBodyBand = skinTex == nil
                         // Skinned cells: drawSoftBodyCellWithVertices paints the skin on the
                         // full soft-body polygon and the skin art carries its own dark rim.
@@ -1165,7 +1171,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,
                                               color: borderSIMD)
                             if drawBodyBand {
-                                let bodyFactor = max(0.0, 1.0 - rimWorld / max(0.001, baseRadius))
+                                // Pass 2 of drawCustom: the body band is drawn at (r + 5)/r,
+                                // i.e. the smoothed polygon scaled by 1 + 5/r. It previously
+                                // used 1 - 10/r, which inset the body instead of growing it.
+                                let bodyFactor = 1.0 + bodyOff / max(0.001, baseRadius)
                                 appendDeformedFan(cx: sx, cy: sy, verts: smoothedBodyVerts(c.deformedVertices, factor: CGFloat(bodyFactor)),
                                                   zoomPx: zoomPx, radiusOffsetWorld: 0, isVirus: false,
                                                   virusSpikeDeltaWorld: 0, color: bodyBandSIMD)
@@ -1185,11 +1194,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // (0x1003a56f0) scales the party skin geometry by 1 - 6/(r*zoom),
                 // but calcTexCoordsInto still uses the unscaled vertices.
                 if let skinTex {
-                    // Every cell keeps a visible contour. The outline disc was already
-                    // painted at radius r above; inset the artwork so it leaves a ring
-                    // instead of covering it (retail 11" capture: skin art out to
-                    // r - 3 pt, then a skin-coloured rim out to r). Party cells inset
-                    // 6 pt so the 5 pt orange ring and 1 pt yellow seam stay visible.
+                    // The (r + 10) outline disc was painted first, so the skin is inset
+                    // to leave the 10 pt rim visible: retail's non-party skin art stops
+                    // 3 pt inside the collision radius, and party cells inset 6 pt so the
+                    // 5 pt orange ring and 1 pt yellow seam stay visible
+                    // (`shrinkGLForPartyCell` 0x1003a56f0 scales party skin geometry by
+                    // 1 - 6/(r*zoom)).
                     let skinInset: Float = showPartyBorder ? 6.0 : 3.0
                     let skinRadius: Float = max(0.001, baseRadius * ptZoom)
                     let skinBaseScale: Float = 1.0 - skinInset / skinRadius
@@ -1223,16 +1233,24 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 //     own colour.
                 // Skinned non-player cells return before this pass in the client.
                 if skinTex == nil {
-                    // drawFillingWithVertices paints the opaque (r - 10pt)/r core
-                    // in the cell's own colour for an untextured body.  The
-                    // 0xC0C0C0 "player-owned" fill belongs to MenuCellView's
-                    // veteran-lock preview only; arena cells never set that flag,
-                    // so it must not veil the local player's skin.
+                    // Retail draws the local player's fill as a 0xC0C0C0 wash at
+                    // alpha*0.75 over the full radius, and every other cell's fill at
+                    // (r - 10)/r in its own colour. A previous pass dropped both:
+                    // it painted the cell colour at the inset for everybody and
+                    // removed the local wash entirely.
+                    let localWash: Bool = isLocal
+                    let fillColor = localWash
+                        ? SIMD4<Float>(0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, fillSIMD.w * 0.75)
+                        : fillSIMD
+                    let fillScale: Float = localWash ? 1.0 : innerScale
                     if c.deformedVertices.count >= 8 {
-                        appendScaledFan(cx: sx, cy: sy, verts: smoothedBodyVerts(c.deformedVertices, factor: CGFloat(innerScale)),
-                                        zoomPx: zoomPx, scale: 1.0, color: fillSIMD)
+                        let fillVerts = fillScale >= 0.999
+                            ? c.deformedVertices
+                            : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(fillScale))
+                        appendScaledFan(cx: sx, cy: sy, verts: fillVerts,
+                                        zoomPx: zoomPx, scale: 1.0, color: fillColor)
                     } else {
-                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerScale * zoomPx), count: segCount, color: fillSIMD)
+                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * fillScale * zoomPx), count: segCount, color: fillColor)
                     }
                     flushSolid(enc: enc, viewportSize: vpPx)
                 }

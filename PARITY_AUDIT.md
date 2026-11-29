@@ -15,6 +15,14 @@ Inside `drawCustom` (`0x1003a4654`):
 | 2 | Body colour band, `(r+5)/r` at alpha `0x83` | same function, second draw, `(v12+5)/v12`, colour alpha `0x83` | `bodyBandSIMD`, `0x83/255` | fixed |
 | 3 | Skin | `drawSkinTextureWithVertices` `0x1003a54bc` | `drawTexturedFan`, `radiusOffsetWorld: 0` | UV fixed |
 | 4 | `drawFillingWithVertices` | `0x1003a528c`; player `0xC0C0C0` alpha 0.75, other `(r-10)/r` | `appendScaledFan`, local white / non-local colour | fixed local pass |
+
+**Regression found and reverted (2026-11-29).** A later "thin cell contour" pass had replaced
+pass 1 with `borderOff = 0.0`, pass 2 with `bodyOff = -min(10/ptZoom, r*0.12)` at full
+opacity, and pass 4 with the cell's own colour at the inset for *every* cell - so the 10 pt
+rim, the `0x83` alpha and the `0xC0C0C0` local wash were all gone from the arena.
+`ArenaMetalRenderer` now restores `borderOff = 10`, `bodyOff = 5` at `0x83/255`,
+`(r-10)/r` for non-local cells and the `0xC0C0C0` at alpha 0.75 wash for the local
+player's own cell (the party branch included).
 | 5 | Emoji/emote overlay | `drawCustom` tail, before children | `drawTexturedFan`, clipped to cell polygon | in order |
 | 6 | League badge child z=0 | `SoftBodyCellView` child setup | `drawBadge` inside `drawNameAndBadge` | order approximated |
 | 7 | Name label child z=1 | child node | `drawNameAndBadge` | in order |
