@@ -13970,15 +13970,13 @@ struct MainMenu: View {
                     .frame(width: 120 * s, height: 80 * s)
 
                     ZStack {
-                        CCBISceneView(
-                            ccbFile: "MoreGameModesButton.ccbi",
-                            centerRoot: true,
-                            context: CCBIBindingContext(
-                                designScaleModifier: { _ in s }
-                            )
-                        )
-                        .frame(width: 120 * s, height: 80 * s)
-                        .allowsHitTesting(false)
+                        // Retail's second play button is a plain green framed
+                        // sprite (`MCFS_green.plist`): `MoreGameModesButton.ccbi` is
+                        // not referenced anywhere in the retail Mach-O, so the old
+                        // CCBI art here was not retail behaviour.
+                        MCFSFrame(name: "mcfs-green")
+                            .frame(width: 120 * s, height: 80 * s)
+                            .allowsHitTesting(false)
 
                         Button(action: {
                             SoundManager.shared.play(.menuClick)
