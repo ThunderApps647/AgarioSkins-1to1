@@ -116,6 +116,36 @@ those slots to the retail artwork now present in `AgarAssets/sprites` (skin-edit
 potions, leagues, XP bar, product sheets are all bundled byte-for-byte) and re-measuring, which is
 UI composition work and is the next step, not a config change. No number here is claimed to be met.
 
+## 4c. Slot-parity pass - the Play Online button
+
+The app's second play button rendered `MoreGameModesButton.ccbi`. That name appears **nowhere** in
+the retail Mach-O, and none of the 76 `CCBFile` references recovered from the bundled `.ccbi` files
+(with `CCBIReader`) points at it, so retail never loads it - the art was invented. Retail's green
+play button is `MCFS_green.plist` -> `stretch_green_frame.png` out of `menusCommonUI`, which the app
+already carries as the `mcfs-green` imageset: app `mcfs-green@3x` mean RGBA (85.9, 178.3, 2.0,
+215.5) vs retail `stretch_green_frame` (83.1, 174.5, 1.7, 215.5), mean abs diff 3.6 after resample.
+Geometry already matched (view tree: button x=443.3 w=150.7 pt vs 120 design pt at uiScale 1.25625 =
+150.75 pt from 444.6 pt), so only the art was wrong.
+
+`ContentView` now draws `MCFSFrame(name: "mcfs-green")` there. Guard evidence: the changed region
+of `01_MenuMain` is x 886..1181, y 284..491 of 1704x786 - the Play Online button only, the classic
+blue button (546..839 px) is untouched; before mean RGB (80.5, 122.7, 221.6) = the invented art,
+after (139.8, 216.6, 75.0) = retail's green frame. The baseline was refreshed with that diff and
+the guard re-run green.
+
+Gate effect (screenshots from CI run 46269205532, `--min-ssim 0.92`):
+
+| Screen | before | after |
+| --- | --- | --- |
+| iPhone MainMenu | 0.8011 | 0.8089 |
+| iPad MainMenu | 0.7548 | 0.7628 |
+| iPhone Settings | 0.9337 | 0.9337 (pass) |
+| iPhone Skins / Potions, iPad Settings / Skins / Potions | unchanged | unchanged - these are the app's SwiftUI modals, not touched by this pass |
+
+Still failing: the Skins and Potions screens at 0.82/0.85 with MAE 41-44 are the app's SwiftUI modal
+composition versus retail's `MenuShopSkins`.ccbi` + `MenuShopSkinsNode.ccbi` + `PotionSlot.ccbi`
+artwork; that port is the next step and is not done.
+
 ## 5. Retail `GameConfiguration.json` key inventory
 
 `Build/audit_parity.py` resolves every `Default Settings - Gameplay`,
