@@ -426,6 +426,51 @@ final class AgarParityTests: XCTestCase {
         XCTAssertTrue(MyFont.uiFont(named: "Lato-Regular.ttf", size: 14).fontName.contains("Lato"))
     }
 
+    // MARK: - The Skins body panel actually renders
+
+    /// `MenuShopSkins.ccbi` has an unnamed `MCFramedSprite` body panel
+    /// (`FramedSprites/Bundle/MCFS_gray.plist`) covering the 262.4 pt body from
+    /// 57.6 design pt down. Its frame resolves (see
+    /// `testEveryMCFramedSpriteResolvesItsFrame`) but the app's Skins capture is
+    /// white there, so the question is whether the node is *drawn*. Rendering the
+    /// bare scene - no white backdrop, no tabs, no cards - isolates the CCBI
+    /// renderer from the app's overlay and answers it either way.
+    func testMenuShopSkinsBodyPanelRenders() throws {
+        let size = CGSize(width: 874, height: 402)
+        let s = OriginalGameplay.uiScale(for: size)
+        let scene = CCBISceneView(
+            ccbFile: "MenuShopSkins.ccbi",
+            centerRoot: true,
+            context: CCBIBindingContext(designScaleModifier: { _ in s })
+        )
+        let img = try renderSwiftUI(scene, size: size, waitSec: 1.5)
+        guard let cg = img.cgImage else {
+            XCTFail("no cgImage"); return
+        }
+        // Retail's panel art (stretch_mediumgrey_frame.png) is a neutral grey;
+        // stretched 9-slice it fills the body with roughly (224, 224, 224).
+        let w = cg.width, h = cg.height
+        let bytesPerRow = cg.bytesPerRow
+        guard let data = cg.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else {
+            XCTFail("no pixel data"); return
+        }
+        var grey = 0
+        var sampled = 0
+        for yPix in Int(Double(h) * 0.60)...Int(Double(h) * 0.92) {
+            for xPix in Int(Double(w) * 0.10)...Int(Double(w) * 0.90) {
+                let off = yPix * bytesPerRow + xPix * 4
+                let r = Int(ptr[off]), g = Int(ptr[off + 1]), b = Int(ptr[off + 2])
+                sampled += 1
+                let neutral = max(r, g, b) - min(r, g, b)
+                let lum = (r + g + b) / 3
+                if neutral < 12 && lum >= 195 && lum <= 245 { grey += 1 }
+            }
+        }
+        let fraction = Double(grey) / Double(max(1, sampled))
+        XCTAssertGreaterThan(fraction, 0.25,
+                            "the MCFS_gray body panel is not rendering: only \(String(format: "%.1f%%", fraction * 100)) of the body band is neutral grey (195-245)")
+    }
+
     // MARK: - Every MCFramedSprite in every bundled CCBI must resolve its frame
 
     /// A `MCFramedSprite` whose `descriptionName` does not resolve renders as
