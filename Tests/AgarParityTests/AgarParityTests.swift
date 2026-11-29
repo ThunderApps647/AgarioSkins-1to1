@@ -426,6 +426,45 @@ final class AgarParityTests: XCTestCase {
         XCTAssertTrue(MyFont.uiFont(named: "Lato-Regular.ttf", size: 14).fontName.contains("Lato"))
     }
 
+    // MARK: - Every MCFramedSprite in every bundled CCBI must resolve its frame
+
+    /// A `MCFramedSprite` whose `descriptionName` does not resolve renders as
+    /// nothing at all - no frame, no colour, no placeholder. MenuShopSkins's grey
+    /// body panel is exactly such a node, and it is missing from the app's capture.
+    /// This walks every bundled `.ccbi` and asserts each one resolves, so the whole
+    /// class of "silently missing MCFS frame" fails a test instead of a screenshot.
+    func testEveryMCFramedSpriteResolvesItsFrame() throws {
+        let scenes = [
+            "MenuMain", "MenuSettings", "MenuShopSkins", "MenuMysteryPotions",
+            "PotionSlot", "Controls-Sides", "Score", "EmojiWidget", "PauseButton",
+            "LeaderboardWidget", "MenuPause", "ContinueGame", "MenuBattleResultPopup",
+            "MenuShopSkinsTab_26.2.0", "MenuShopSkinsNode", "ClassicButton",
+            "MenuMysteryPotions", "InitialisedPlayerAvatar", "MenuDailyQuestActive",
+            "MenuDailyQuestCompleted", "MenuGiftOutgoing", "MenuLeagues",
+            "MenuSeasons", "MenuLogin", "MenuAdventure", "MenuShopCurrencyWithFreeCurrency",
+        ]
+        var checked = 0
+        var unresolved: [String] = []
+        for scene in scenes {
+            guard let root = CCBIAtlasStore.shared.loadCCBI(named: scene + ".ccbi") else { continue }
+            var stack: [CCBINode] = [root]
+            while let node = stack.popLast() {
+                if (node.cls == "MCFramedSprite" || node.base == "MCFramedSprite"),
+                   case let .str(desc) = node.props["descriptionName"],
+                   !desc.isEmpty {
+                    checked += 1
+                    if CCBIAtlasStore.shared.mcfs(for: desc) == nil {
+                        unresolved.append("\(scene): \(node.varName.isEmpty ? "<unnamed>" : node.varName) -> \(desc)")
+                    }
+                }
+                stack.append(contentsOf: node.children)
+            }
+        }
+        XCTAssertGreaterThan(checked, 0, "no MCFramedSprite nodes were walked")
+        XCTAssertTrue(unresolved.isEmpty,
+                      "unresolved MCFS frames (these render as nothing):\n" + unresolved.joined(separator: "\n"))
+    }
+
     // MARK: - Retail sound assets
 
     /// Every `AgarSFX` case resolves the retail file byte-for-byte out of the
