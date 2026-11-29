@@ -10902,7 +10902,10 @@ struct ContentView: View {
             var taken = false
             index.forEach(near: token.position, radius: 1) { c in
                 if taken { return }
-                let eatDistance = max(0, c.radius - 3)
+                // Contact, not three units inside: with soft-body deformation the
+                // contour bulges past the nominal radius, and eating early left a
+                // visible gap between the pickup and the border.
+                let eatDistance = max(0, c.radius + token.radius * 0.35)
                 if eatDistance <= 0 { return }
                 let dx = c.x - token.position.x
                 if dx < -eatDistance || dx > eatDistance { return }
@@ -10942,27 +10945,33 @@ struct ContentView: View {
         // Gold star pickups: retail spawns these in the arena, not on the HUD.
         let starWorld = CGFloat(OriginalGameplay.offlineArenaSideLength)
         var starEaten: [Int] = []
-        for (starIdx, star) in ArenaStarTokenStore.shared.tokens.enumerated() {
-            var taken = false
-            index.forEach(near: star.position, radius: 1) { c in
-                if taken || !c.isPlayer { return }
-                let eatDistance = max(0, c.radius + star.radius * 0.4)
-                let dx = c.x - star.position.x
-                let dy = c.y - star.position.y
-                if dx * dx + dy * dy < eatDistance * eatDistance { taken = true }
+        if !ArenaStarTokenStore.shared.tokens.isEmpty && !playerCells.isEmpty {
+            for (starIdx, star) in ArenaStarTokenStore.shared.tokens.enumerated() {
+                var eaterID: UUID? = nil
+                for cell in playerCells {
+                    let eatDistance = max(0, cell.cachedVisualRadius + star.radius * 0.25)
+                    let dx = cell.position.x - star.position.x
+                    let dy = cell.position.y - star.position.y
+                    if dx * dx + dy * dy < eatDistance * eatDistance {
+                        eaterID = cell.id
+                        break
+                    }
+                }
+                if let eaterID {
+                    consumeAnimations.append(ConsumedPickupAnimation(
+                        kind: .token,
+                        position: star.position,
+                        eaterCellID: eaterID))
+                    starEaten.append(starIdx)
+                }
             }
-            if taken { starEaten.append(starIdx) }
         }
         if !starEaten.isEmpty {
             for i in starEaten.sorted(by: >) where i < ArenaStarTokenStore.shared.tokens.count {
-                let star = ArenaStarTokenStore.shared.tokens[i]
-                consumeAnimations.append(ConsumedPickupAnimation(
-                    kind: .token,
-                    position: star.position,
-                    eaterCellID: playerCells.first?.id ?? UUID()))
                 ArenaStarTokenStore.shared.tokens.remove(at: i)
             }
             ArenaStarTokenStore.shared.collected += starEaten.count
+            tokenCount += starEaten.count
             for _ in starEaten { ArenaStarTokenStore.shared.respawn(worldSize: starWorld) }
         }
     }

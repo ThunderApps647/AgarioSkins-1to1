@@ -1050,9 +1050,14 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // Retail's untextured contour is a thin ring: 3 pt of border around the
                 // body, not the 6 pt outline plus 3 pt translucent band that still read
                 // as an extra border on non-skin cells.
-                let borderOff = 3.0 / max(0.01, ptZoom)
-                let bodyOff = 1.5 / max(0.01, ptZoom)
-                let innerScale = max(0.0, 1.0 - 3.0 / max(0.001, baseRadius * ptZoom))
+                // drawOutlineWithVertices / drawFillingWithVertices use *world* offsets:
+                // the outline is (r + 10), the body fill (r + 5), and the opaque core
+                // (r - 10) in the same colour. A screen-space rim made every cell look
+                // identically thick at every zoom level, and the (r - 3 pt) core left a
+                // second inner ring that read like an ejected-mass border.
+                let borderOff: Float = 10.0
+                let bodyOff: Float = 5.0
+                let innerScale: Float = 1.0
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1106,7 +1111,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         }
                     } else {
                         let borderSIMD = SIMD4<Float>(rgba(c.borderColor).x, rgba(c.borderColor).y, rgba(c.borderColor).z, fillSIMD.w)
-                        let bodyBandSIMD = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, 0x83 / 255.0)
+                        // The (r + 5) body pass is the cell's opaque fill, not a
+                        // translucent wash: the visible rim is only the band between
+                        // (r + 5) and the (r + 10) outline.
+                        let bodyBandSIMD = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, fillSIMD.w)
                         let drawBodyBand = skinTex == nil
                         // Skinned cells: drawSoftBodyCellWithVertices paints the skin on the
                         // full soft-body polygon and the skin art carries its own dark rim.
