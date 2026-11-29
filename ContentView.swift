@@ -12671,8 +12671,10 @@ struct EmojiWidgetHUD: View, Equatable {
             // emotes (emoji_flash_tongue / emoji_scared), stacked 40pt apart.
             let selectorSide = btnSide * 0.92
             let panelWidth = btnSide
-            let panelGap = 3 * s
-            let panelPad = 5 * s
+            // Retail stacks the emote cells flush (the list clips, it does not float):
+            // any extra padding reads as a dead gap under the toggle button.
+            let panelGap = 1 * s
+            let panelPad = 2 * s
             let naturalHeight = selectorSide * CGFloat(emotes.count) + panelGap * CGFloat(max(0, emotes.count - 1)) + panelPad * 2
             // Retail: _selectorFrame is 150% of the 45-design-pt _selectorArea, i.e. a
             // fixed 67.5 design-pt viewport. Two 39.17-pt cells already overflow it, so
