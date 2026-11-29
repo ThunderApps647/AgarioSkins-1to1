@@ -443,12 +443,10 @@ final class AgarParityTests: XCTestCase {
             centerRoot: true,
             context: CCBIBindingContext(designScaleModifier: { _ in s })
         )
-        let img: UIImage = {
-            let renderer = ImageRenderer(content: scene.frame(width: size.width, height: size.height))
-            renderer.scale = 2.0
-            renderer.proposedSize = .init(size)
-            return renderer.uiImage ?? UIImage()
-        }()
+        let renderer = ImageRenderer(content: scene.frame(width: size.width, height: size.height))
+        renderer.scale = 2.0
+        renderer.proposedSize = .init(size)
+        let img = renderer.uiImage ?? UIImage()
         guard let cg = img.cgImage else {
             XCTFail("no cgImage"); return
         }
