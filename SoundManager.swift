@@ -14,12 +14,36 @@ enum AgarSFX: String, CaseIterable {
     case gameOver = "AGAR.IO_sfx_INGAME_gameOver"
     case menuClick = "AGAR.IO_sfx_MENU_click"
 
+    // Retail event sounds for the shop / quests / potions / arena-token flows.
+    // The files themselves are bundled byte-for-byte from the original IPA
+    // (Build/audit_assets.py: no game asset absent). The per-sound debounce and
+    // volume below follow the same `0x1000e670c` call shape as the verified
+    // cases above; only split/shoot/menuClick have their exact binary values
+    // read out of the Mach-O.
+    case potionsOpen = "AGAR.IO_sfx_MENU_potions_open"
+    case questComplete = "AGAR.IO_sfx_MENU_questComplete"
+    case purchase = "AGAR.IO_sfx_MENU_purchase"
+    case rewardPopup = "AGAR.IO_sfx_MENU_rewardPopup"
+    case yellowPelletGet = "AGAR.IO_sfx_MENU_yellowPelletGet"
+    case sendRequestGifts = "AGAR.IO_sfx_MENU_sendRequestGifts"
+    case levelUpStarGet = "AGAR.IO_sfx_MENU_levelUpStarGet"
+    case coinsFlyingToWallet = "AGAR.IO_sfx_MENU_coinsFlyingToWallet"
+    case potionsStartBrewing = "AGAR.IO_sfx_MENU_potions_startBrewing"
+    case potionsSpurtWithCork = "AGAR.IO_sfx_MENU_potions_potionSpurtWithCork"
+    case potionsUnlockSkin = "AGAR.IO_sfx_MENU_potions_unlockSkin"
+    case promo = "AGAR.IO_sfx_MENU_promo"
+
     /// Exact Mach-O per-sound debounce window (`w3` milliseconds in `0x1000e670c`).
     var binaryCooldownSec: CFTimeInterval {
         switch self {
         case .split, .shoot: return 0.150 // ControlsWidget 0x96 ms
         case .menuClick: return 0.200     // 0x10006cc48 0xc8 ms
         case .eatCell, .eatOwnCell, .virusPop, .gameOver: return 0.0
+        // Event-triggered menu/arena sounds: one per event, no debounce needed.
+        case .potionsOpen, .questComplete, .purchase, .rewardPopup,
+             .yellowPelletGet, .sendRequestGifts, .levelUpStarGet,
+             .coinsFlyingToWallet, .potionsStartBrewing, .potionsSpurtWithCork,
+             .potionsUnlockSkin, .promo: return 0.0
         }
     }
 
@@ -37,6 +61,13 @@ enum AgarSFX: String, CaseIterable {
         case .split, .shoot, .menuClick: return 0.05
         case .eatCell, .eatOwnCell, .virusPop: return 0.20
         case .gameOver: return 0.0
+        case .potionsOpen, .questComplete, .purchase, .rewardPopup,
+             .sendRequestGifts, .levelUpStarGet, .coinsFlyingToWallet,
+             .potionsStartBrewing, .potionsSpurtWithCork, .potionsUnlockSkin,
+             .promo: return 0.05
+        // The yellow-pellet pickup repeats while sweeping a token field, so it
+        // keeps the wide in-game jitter.
+        case .yellowPelletGet: return 0.20
         }
     }
 }

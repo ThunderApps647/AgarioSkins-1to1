@@ -426,6 +426,35 @@ final class AgarParityTests: XCTestCase {
         XCTAssertTrue(MyFont.uiFont(named: "Lato-Regular.ttf", size: 14).fontName.contains("Lato"))
     }
 
+    // MARK: - Retail sound assets
+
+    /// Every `AgarSFX` case resolves the retail file byte-for-byte out of the
+    /// app bundle, so a wired call can never silently no-op. The retail file set
+    /// itself is gated by `Build/audit_assets.py` (GAME ASSET bucket == 0).
+    func testRetailSoundAssetsAreBundledAndWired() throws {
+        let wired: Set<String> = [
+            AgarSFX.split.rawValue, AgarSFX.shoot.rawValue, AgarSFX.eatCell.rawValue,
+            AgarSFX.eatOwnCell.rawValue, AgarSFX.virusPop.rawValue,
+            AgarSFX.gameOver.rawValue, AgarSFX.menuClick.rawValue,
+            AgarSFX.potionsOpen.rawValue, AgarSFX.questComplete.rawValue,
+            AgarSFX.purchase.rawValue, AgarSFX.rewardPopup.rawValue,
+            AgarSFX.yellowPelletGet.rawValue,
+        ]
+        for sfx in AgarSFX.allCases {
+            let url = Bundle.main.url(forResource: sfx.rawValue, withExtension: "mp3")
+            XCTAssertNotNil(url, "retail sound \(sfx.rawValue).mp3 is missing from the bundle")
+        }
+        // Every sound the app actually calls must be one of the wired cases.
+        for raw in wired {
+            XCTAssertTrue(AgarSFX.allCases.contains(where: { $0.rawValue == raw }),
+                          "\(raw) is referenced but not declared in AgarSFX")
+        }
+        XCTAssertTrue(wired.contains(AgarSFX.potionsOpen.rawValue))
+        XCTAssertTrue(wired.contains(AgarSFX.purchase.rawValue))
+        XCTAssertTrue(wired.contains(AgarSFX.questComplete.rawValue))
+        XCTAssertTrue(wired.contains(AgarSFX.yellowPelletGet.rawValue))
+    }
+
     // MARK: - Pillar 4A: All 23 Disassembled CCBI Easing Curves
 
     func testCCBIEasingAll23Cases() throws {

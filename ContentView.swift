@@ -10921,6 +10921,8 @@ struct ContentView: View {
                         if c.index < playerCells.count {
                             playerCells[c.index].targetMass += 4
                             tokenCount += 1
+                            // Retail plays the yellow-pellet pickup on every token.
+                            SoundManager.shared.play(.yellowPelletGet)
                             triggerDualSkinSwap(now: CACurrentMediaTime())
                         }
                     } else if c.index < botCells.count {
@@ -14027,6 +14029,8 @@ struct MainMenu: View {
                         }
                         .zIndex(2)
                     case "Potions":
+                        // Retail plays the potions-screen sound when the modal opens.
+                        SoundManager.shared.play(.potionsOpen)
                         PotionsModalView(
                             coins: $coinsCount,
                             dna: $dnaCount,

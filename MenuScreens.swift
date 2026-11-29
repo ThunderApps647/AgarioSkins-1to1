@@ -452,6 +452,8 @@ struct ShopModalView: View {
                 guard canAfford else { statusMessage = "Not enough \(costIsDNA ? "DNA" : "Coins")"; return }
                 SoundManager.shared.play(.menuClick)
                 if costIsDNA { dna -= cost } else { coins -= cost }
+                // Retail plays the purchase sound on a completed shop purchase.
+                SoundManager.shared.play(.purchase)
                 onBuy()
             }) {
                 HStack(spacing: 4 * s) {
@@ -504,6 +506,9 @@ struct QuestsModalView: View {
                                 chestClaimed = true
                                 coins += 500
                                 dna += 25
+                                // Retail plays the quest-complete sound when the
+                                // daily-quest chest reward is accepted.
+                                SoundManager.shared.play(.questComplete)
                                 showChestCompletedPopup = false
                             } else {
                                 onClose()

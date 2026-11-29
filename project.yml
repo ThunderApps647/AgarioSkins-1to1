@@ -86,6 +86,7 @@ targets:
           - Ubuntu-Medium.ttf
           - Ubuntu-Semibold.ttf
           - UbuntuSans-Bold.ttf
+          - DroidNaskh-Regular.ttf
   AgarParityTests:
     type: bundle.unit-test
     platform: iOS
