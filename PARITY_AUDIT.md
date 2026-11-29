@@ -163,3 +163,51 @@ Deliberate deviations not covered by the table above: `CFBundleIdentifier` is
 `com.agario.recreation` rather than retail `com.miniclip.agar.io`, and
 `CFBundleShortVersionString` tracks this repo's `MARKETING_VERSION` rather than
 retail's release number.
+
+## 7. Verified against the ARM64 binary (`scripts/unicorn_emulate_vectors.py`)
+
+The harness maps the retail Mach-O (`original_ipa/Payload/agar.io.app/agar.io`)
+into Unicorn and executes the real instructions. Values from
+`Tests/AgarParityTests/Fixtures/AgarArm64EmulatedVectors.json` reproduce the
+Swift to float32 precision:
+
+| Function | Vectors | Worst relative error |
+| --- | --- | --- |
+| cell speed `velocityMultiplier * pow(r, inputFactorPow) * baseVelocityCompensation` | 10 (mass 10..20000) | 1.4e-07 |
+| impulse decay `1 - baseVelocityCompensation * (1 - cellDeceleration) * dt` | 4 | 3.2e-09 |
+| camera zoom / joystick metrics | covered by `testArm64EmulatedGoldenVectors` | — |
+
+Both formulas are therefore binary-exact, not approximations.
+
+## 8. OPEN - split child launch speed (needs emulation, not a guess)
+
+Decompiled `sub_100046FE8` (`SplitField.c:2841-2932`) builds the split child as:
+
+| Field | Retail | Swift |
+| --- | --- | --- |
+| child size | `parentSize * halfSizeForSplitting` (0.7071) | `targetMass / 2` (equivalent: mass halves) |
+| spawn position | `parentPos + parentFacing * mitosisPositionFactor` | same |
+| split immunity | `splitCellCollideMs` (30 ms) | `splitCellCollideSeconds` |
+| merge block | `timeToMergeBackMs` (30000 ms) | 30 s flat |
+| child speed | `sub_100047320(a1, &cell, newSize)` | `parentVelocity + dir * splitImpulsePerSecond * 0.35` **plus** `dir * splitImpulsePerSecond` |
+
+The last row is the open item. `sub_100047320` (`SplitCreate.c:206-255`) returns
+`fminf(a1[61], maxV * (1 - exp(-k * powf(r, a1[66]))) * a1[60])` for game type 6
+and `powf(radius, a1[32])`-shaped code otherwise; `0x100B04F10` is `fminf`
+(confirmed by the stub in `unicorn_emulate_vectors.py`), and `a1[61]` holds
+`onSplitVelocity`. That reads as a *speed* near the normal steering speed of the
+new radius (~315 units/s for a mass-20 child), not a 2700-unit impulse
+(`splitImpulsePerSecond` = `onSplitVelocity * baseVelocityCompensation` = 2000,
+times 1.35). The 300-tick golden fixture agrees that the **parent** takes no
+speed change at a split (tick 85: velocity stays 0, constant steering speed
+either side), but it only tracks the flock centre, so the child's own launch
+magnitude is not observable there.
+
+Status: **not changed this pass.** Changing it without emulating the real
+function would trade a known feel for an unverified number. `sub_100047320` is
+small and the arena-config struct it reads is filled by the config init that
+`SplitField.c:1900-2400` decompiles, so the next pass should emulate that init
+and then call `0x100047320` directly, and only then replace the
+`0.35 + 1.0` composition in `ContentView.executeSplit` / `performSplit`. The
+visual guard (`08_AnimStrip_SplitAndVirusPop`) decides whether the change is
+correct. Recorded here so it cannot silently slide.
