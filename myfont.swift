@@ -7,6 +7,10 @@ import UIKit
 #endif
 
 public struct MyFont {
+    /// `Bundle(for:)` needs an object instance; a struct type cannot be used
+    /// directly, so font lookup uses this marker to find the bundle that
+    /// actually carries the .ttf resources.
+    private final class BundleMarker {}
     private static var didRegister = false
 
     public static func registerFonts() {
@@ -88,7 +92,7 @@ public struct MyFont {
         // Helvetica. Resolve across every loaded bundle and unregister first.
         let candidates: [Bundle] = [
             Bundle.main,
-            Bundle(for: MyFont.self),
+            Bundle(for: MyFont.BundleMarker.self),
         ] + Bundle.allBundles
         var url: URL?
         for bundle in candidates where url == nil {
@@ -109,7 +113,8 @@ public struct MyFont {
         // Registration can fail when the URL is already registered process-wide
         // (unit tests start the app twice). Clear the stale registration and
         // retry once, then report with the CoreText reason.
-        CTFontManagerUnregisterFontsForURL(fontURL as CFURL, .process)
+        var unregisterError: Unmanaged<CFError>?
+        CTFontManagerUnregisterFontsForURL(fontURL as CFURL, .process, &unregisterError)
         error = nil
         guard CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, &error) else {
             let reason = error?.takeRetainedValue().localizedDescription ?? "unknown CoreText error"
