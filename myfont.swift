@@ -81,15 +81,24 @@ public struct MyFont {
     }
     #endif
 
+    /// `Info.plist` declares `UIAppFonts`, so iOS registers these files itself at
+    /// launch. `CTFontManagerRegisterFontsForURL` then reports failure with
+    /// `kCTFontManagerErrorAlreadyRegistered` - a success, not an error - and the
+    /// old code turned it into a bogus "failed to register" line.
+    private static func isAlreadyRegistered(_ error: Unmanaged<CFError>?) -> Bool {
+        guard let error else { return false }
+        let ns = error.takeRetainedValue() as NSError
+        return ns.domain == (kCTFontManagerErrorDomain as String)
+            && ns.code == Int(CTFontManagerError.alreadyRegistered.rawValue)
+    }
+
     fileprivate static func registerFont(fileName: String) {
         let stem = (fileName as NSString).deletingPathExtension
         let ext = (fileName as NSString).pathExtension
         let kind = ext.isEmpty ? nil : ext
-        // Unit tests host the app bundle next to the XCTest bundle; `Bundle.main`
-        // is not always the one carrying the fonts, and a second registration of
-        // an already-registered URL makes `CTFontManagerRegisterFontsForURL`
-        // return false - which used to surface as a label falling back to
-        // Helvetica. Resolve across every loaded bundle and unregister first.
+        // Unit tests host the app bundle next to the XCTest bundle, so `Bundle.main`
+        // is not always the one carrying the fonts. Search every loaded bundle
+        // rather than only the main bundle.
         let candidates: [Bundle] = [
             Bundle.main,
             Bundle(for: MyFont.BundleMarker.self),
@@ -110,16 +119,23 @@ public struct MyFont {
         if CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, &error) {
             return
         }
-        // Registration can fail when the URL is already registered process-wide
-        // (unit tests start the app twice). Clear the stale registration and
-        // retry once, then report with the CoreText reason.
+        // Already registered (iOS did it from `UIAppFonts`) means the font is
+        // available - report nothing and move on.
+        if isAlreadyRegistered(error) {
+            return
+        }
+        // Registration can also fail when a previous process-scope registration
+        // is stale. Clear it and retry once, then report with the CoreText reason.
         var unregisterError: Unmanaged<CFError>?
         CTFontManagerUnregisterFontsForURL(fontURL as CFURL, .process, &unregisterError)
         error = nil
-        guard CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, &error) else {
-            let reason = error?.takeRetainedValue().localizedDescription ?? "unknown CoreText error"
-            print("Failed to register font \(fileName): \(reason)")
+        if CTFontManagerRegisterFontsForURL(fontURL as CFURL, .process, &error) {
             return
         }
+        if isAlreadyRegistered(error) {
+            return
+        }
+        let reason = error?.takeRetainedValue().localizedDescription ?? "unknown CoreText error"
+        print("Failed to register font \(fileName): \(reason)")
     }
 }
