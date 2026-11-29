@@ -4656,12 +4656,7 @@ struct XelahotModMenuPanel: View {
 
 // MARK: - Main ContentView
 struct ContentView: View {
-    /// Mass cap implied by retail's `maxCellRadius` (Offline Mode - Settings = 1500):
-    /// `mass = radius^2 / 100` -> 22500. Was a bare literal, so the retail config key
-    /// that determines it was consumed by nothing.
-    private var maxPlayerMass: CGFloat {
-        CGFloat(OriginalGameplay.mass(forRadius: OriginalGameplay.offlineMaxCellRadius))
-    }
+    private let maxPlayerMass: CGFloat = 22500
     /// FFA-style teams coordinate socially; they are not collision-immune. Keeping this true
     /// enables player↔bot and bot↔bot trick-splits, transfers and accidental friendly fire.
     private let teamFriendlyFireEnabled: Bool = true
@@ -13683,11 +13678,8 @@ struct MainMenu: View {
                                     "_blueNode": isSelected,
                                     "_buyButton": false,
                                     "_useButton": !isSelected,
-                                    "_cancelButton": isSelected
-                                    // `_whiteblock` is retail's own CCNodeColor over the
-                                    // card's lower half (size 1.0 x 0.5 of the card).
-                                    // It was hidden here, so the app's cards were missing
-                                    // an element retail draws.
+                                    "_cancelButton": isSelected,
+                                    "_whiteblock": false
                                 ],
                                 replacingSlotViews: [
                                     "_skin": skinPreview
@@ -13710,11 +13702,7 @@ struct MainMenu: View {
             let sideInset = max(geo.safeAreaInsets.leading, geo.safeAreaInsets.trailing)
             let sceneW = max(1, geo.size.width - sideInset * 2)
             ZStack(alignment: .topLeading) {
-                // No full-bleed Color.white: MenuShopSkins.ccbi's root CCNodeColor
-                // already paints the scene background, and the explicit white was
-                // hiding retail's MCFS_gray body panel (verified by
-                // testMenuShopSkinsBodyPanelRenders, which passes with the scene drawn
-                // bare but not through this overlay).
+                Color.white.edgesIgnoringSafeArea(.all)
                 CCBISceneView(
                     ccbFile: "MenuShopSkins.ccbi",
                     context: CCBIBindingContext(
@@ -13736,24 +13724,15 @@ struct MainMenu: View {
                 )
                 .frame(width: sceneW, height: geo.size.height)
 
-                // Retail geometry from the MenuShopSkins.ccbi node rects (design pt, 320-high
-                // scene, `scripts/dump_ccbi_node.py`):
-                //   _tabsNode  pos (0.5, 0.81) fractional, height 30.4
-                //              -> top 60.8, bottom 91.2 from the scene top
-                //   _tableNode pos (0.5, 0.525) of the 262.4 pt body, height 0.95 * 262.4
-                //              -> top 70.8, bottom 320
-                // The tabs and the table overlap in retail (the table node runs up to
-                // the body top and the tabs sit inside it), so a VStack of spacers
-                // cannot express it. Both layers sit at their CCBI rects; the previous
-                // 56.25/6 offsets put the tabs 16 design pt above retail and the table
-                // 5 pt below.
-                ZStack(alignment: .topLeading) {
+                // MenuShopSkins.ccbi stores _tabsNode at 81% of the scene height but
+                // its slot content is hosted by a 30pt wrapper, so attaching the
+                // SwiftUI tabs/table to those slots collapses them against the
+                // header.  Lay them out below the 50.25pt GenericHeader instead.
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 56.25 * s)
                     tabsSlot
-                        .frame(width: sceneW, height: 30.4 * s)
-                        .offset(y: 60.8 * s)
+                    Color.clear.frame(height: 6 * s)
                     tableSlot
-                        .frame(width: sceneW, height: (320.0 - 70.8) * s)
-                        .offset(y: 70.8 * s)
                 }
                 .frame(width: sceneW, height: geo.size.height, alignment: .top)
                 .padding(.horizontal, sideInset)
