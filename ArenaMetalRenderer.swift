@@ -1019,7 +1019,10 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // Virus contour is proportional to the body (retail: opaque fill out to
                 // r, rim to ~1.13r). A fixed 6-screen-point offset turned into a thick
                 // world-space ring as soon as the camera zoomed out on a big cell.
-                let borderOff: Float = 5.0 / max(0.01, ptZoom)
+                // calculateVirusEdgeRadiusDelta stores r*0.02 + 5 in *world* units, so the
+                // rim grows with the virus exactly as retail does instead of being a fixed
+                // screen ring that thins out as the camera pulls back.
+                let borderOff: Float = rW * 0.02 + 5.0
                 let bodyOff: Float = 0.0
                 let innerScale: Float = max(0.0, 1.0 - 3.0 / max(0.001, rW * ptZoom))
                 if v.deformedVertices.count >= 8 {
