@@ -12691,10 +12691,12 @@ struct EmojiWidgetHUD: View, Equatable {
             let panelGap = 1 * s
             let panelPad = 2 * s
             let naturalHeight = selectorSide * CGFloat(emotes.count) + panelGap * CGFloat(max(0, emotes.count - 1)) + panelPad * 2
-            // Retail: _selectorFrame is 150% of the 45-design-pt _selectorArea, i.e. a
-            // fixed 67.5 design-pt viewport. Two 39.17-pt cells already overflow it, so
-            // the list scrolls instead of the panel growing with the emote count.
-            let panelHeight = min(naturalHeight, 67.5 * s)
+            // EmojiWidget.ccbi: the outer MCClippingNode is 80% of the 45-design-pt
+            // _selectorArea, i.e. a 36 design-pt viewport, and _selectorFrame is the
+            // 150% (67.5 pt) 9-slice hanging below it — the frame is clipped, the
+            // list is not grown. Overriding _selectorArea's height (what this used to
+            // do) pushed the panel away from the button and left the dead gap.
+            let panelHeight = min(naturalHeight, 0.8 * 45.0 * s)
             let panelFrame: AnyView = {
                 if let mcfs = CCBIAtlasStore.shared.mcfs(for: "FramedSprites/Bundle/MCFS_leaderboard_content_float.plist") {
                     let pair = mcfs.uiImageAndInsets(forUIScale: s)
@@ -12751,7 +12753,6 @@ struct EmojiWidgetHUD: View, Equatable {
                     visibilityOverrides: ["_selectorFrame": false],
                     activeSequenceName: seqName,
                     sequencePlayID: toggleSeqID,
-                    heightOverrides: ["_selectorArea": panelHeight / s],
                     slotViews: ["_selector": selectorList],
                     designScaleModifier: { _ in s }
                 )
