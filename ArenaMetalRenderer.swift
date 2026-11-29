@@ -954,13 +954,13 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let sr = Float(star.radius)
                 let husk = SIMD4<Float>(0.26, 0.17, 0.10, 1.0)
                 let body = SIMD4<Float>(0.46, 0.31, 0.17, 1.0)
-                appendVirusFan(cx: stx, cy: sty, radiusWorld: CGFloat(sr * 1.10), zoomPx: zoomPx,
+                appendVirusFan(cx: stx, cy: sty, radiusWorld: sr * 1.10, zoomPx: zoomPx,
                                pointCount: 24, radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: husk)
-                appendVirusFan(cx: stx, cy: sty, radiusWorld: CGFloat(sr * 0.94), zoomPx: zoomPx,
+                appendVirusFan(cx: stx, cy: sty, radiusWorld: sr * 0.94, zoomPx: zoomPx,
                                pointCount: 24, radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: body)
                 for (ox, oy) in [(-0.30, -0.18), (0.30, -0.18), (0.0, 0.32)] {
                     appendVirusFan(cx: stx + Float(ox) * sr * zoomPx, cy: sty + Float(oy) * sr * zoomPx,
-                                   radiusWorld: CGFloat(sr * 0.20), zoomPx: zoomPx, pointCount: 10,
+                                   radiusWorld: sr * 0.20, zoomPx: zoomPx, pointCount: 10,
                                    radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: husk)
                 }
 
