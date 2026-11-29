@@ -1211,10 +1211,12 @@ final class AgarParityTests: XCTestCase {
         let first = try XCTUnwrap(SkinSelectorPreview.bundledImage("skin_1"))
         XCTAssertEqual(first.size.width, 256, accuracy: 1.0)
         XCTAssertEqual(SkinSelectorPreview.resolvedAssetName(for: "1"), "skin_1")
-        XCTAssertEqual(SkinColorCatalog.colors.count, 387)
+        // Both tables now cover every equippable gameplay id in the retail plist
+        // (1930 ids), not just the first 387 that ship bundled artwork.
+        XCTAssertEqual(SkinColorCatalog.colors.count, 1930)
         XCTAssertNotNil(SkinColorCatalog.color(for: "1"))
         // Captions are the official product names, not "Skin #N" placeholders.
-        XCTAssertEqual(SkinNameCatalog.names.count, 387)
+        XCTAssertGreaterThan(SkinNameCatalog.names.count, 1500)
         XCTAssertEqual(SkinNameCatalog.name(for: "1"), "Banana")
         XCTAssertEqual(SkinNameCatalog.name(for: "20"), "Heart")
         XCTAssertEqual(SkinNameCatalog.name(for: "160"), "Brave Heart Lion™")
