@@ -52,6 +52,19 @@ enum OriginalGameplay {
     static let directionAngleVariation: Double = 0.2
     static let spawnFoodVelocityVariation: Double = 0.2
     static let minVelocityToMove: Double = 0.01
+
+    /// How long a split piece keeps its launch velocity before steering resumes.
+    ///
+    /// Retail's split child has no impulse object (`+0x38 = NULL` from the ctor
+    /// `sub_10004615c`); `sub_100046FE8` stores only `+0x18 = speed(childRadius)` and
+    /// the integrator moves it on `direction(+0x24) x speed(+0x18)`. The Swift has to
+    /// fake that persistent direction with `velocity`, so this window is the closest
+    /// match to the real behaviour - long enough that the pieces visibly separate,
+    /// short enough that the player keeps control. NOT binary-derived.
+    static let splitLaunchSeconds: Double = 0.35
+
+    /// Gold star pickup spin rate (radians/second).
+    static let tokenSpinRadiansPerSecond: Double = 1.1
     /// Split child offset from the parent centre (`mitosisPositionFactor` = 20).
     static let mitosisPositionFactor: Double = 20
     /// `splitCellColideMs` = 30: new pieces ignore their parent for 30 ms.

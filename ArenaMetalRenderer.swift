@@ -447,6 +447,27 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         }
     }
 
+    /// Five-point star fan used by the retail gold arena pickup. Ten alternating
+    /// outer/inner vertices around the centre; `rotation` is radians.
+    private func appendStar(cx: Float, cy: Float, radius: Float, rotation: Float, color: SIMD4<Float>) {
+        let center = SolidVertex(pixelPos: SIMD2<Float>(cx, cy), color: color)
+        var pts = [SIMD2<Float>](repeating: .zero, count: 10)
+        for i in 0..<10 {
+            // Outer vertex on even indices, inner on odd. The inner radius is the
+            // golden-ratio complement of the outer one, which is what gives the star
+            // its sharp points without a separate texture.
+            let r = (i & 1) == 0 ? radius : radius * 0.42
+            let a = rotation + Float(i) * (2.0 * Float.pi / 10.0) - Float.pi / 2.0
+            pts[i] = SIMD2<Float>(cx + r * cosf(a), cy + r * sinf(a))
+        }
+        for i in 0..<10 {
+            let next = (i + 1) % 10
+            solidBuf.append(center)
+            solidBuf.append(SolidVertex(pixelPos: pts[i], color: color))
+            solidBuf.append(SolidVertex(pixelPos: pts[next], color: color))
+        }
+    }
+
     private func appendDeformedFan(cx: Float, cy: Float, verts: [CGPoint], zoomPx: Float, radiusOffsetWorld: Float, isVirus: Bool, virusSpikeDeltaWorld: Float, color: SIMD4<Float>) {
         let n = verts.count
         guard n >= 6 else { return }
@@ -974,21 +995,19 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
             fanScale = 1.0
             switch item {
             case .star(let star):
-                // Coconut pickup: brown body with a dark husk outline and three eyes.
+                // Retail arena pickup: a gold five-point star. `_starColor` is a plain
+                // UIColor on the pickup view, so retail paints the star flat with a
+                // slightly darker outline pass rather than a textured sprite. This was a
+                // brown coconut with three eyes - a home-grown shape with no retail
+                // equivalent anywhere in the binary, the CCBI set, or the atlases.
                 let stx = Float(star.position.x) * zoomPx + screenOffX
                 let sty = Float(star.position.y) * zoomPx + screenOffY
-                let sr = Float(star.radius)
-                let husk = SIMD4<Float>(0.26, 0.17, 0.10, 1.0)
-                let body = SIMD4<Float>(0.46, 0.31, 0.17, 1.0)
-                appendVirusFan(cx: stx, cy: sty, radiusWorld: sr * 1.10, zoomPx: zoomPx,
-                               pointCount: 24, radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: husk)
-                appendVirusFan(cx: stx, cy: sty, radiusWorld: sr * 0.94, zoomPx: zoomPx,
-                               pointCount: 24, radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: body)
-                for (ox, oy) in [(-0.30, -0.18), (0.30, -0.18), (0.0, 0.32)] {
-                    appendVirusFan(cx: stx + Float(ox) * sr * zoomPx, cy: sty + Float(oy) * sr * zoomPx,
-                                   radiusWorld: sr * 0.20, zoomPx: zoomPx, pointCount: 10,
-                                   radiusOffsetWorld: 0, spikeDeltaWorld: 0, color: husk)
-                }
+                let sr = Float(star.radius) * zoomPx
+                // Gold with a darker rim reads as the same star at both ends of the LOD.
+                let gold = SIMD4<Float>(1.0, 0.80, 0.10, 1.0)
+                let rim = SIMD4<Float>(0.72, 0.52, 0.02, 1.0)
+                appendStar(cx: stx, cy: sty, radius: sr * 1.12, rotation: Float(star.spin), color: rim)
+                appendStar(cx: stx, cy: sty, radius: sr, rotation: Float(star.spin), color: gold)
 
             case .token(let tok):
                 // Food pellets in the client are flat palette-coloured discs at
@@ -1020,26 +1039,20 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let sx = Float(v.position.x) * zoomPx + screenOffX
                 let sy = Float(v.position.y) * zoomPx + screenOffY
                 let rW = Float(v.radius)
-                // SoftBodyCellView::calculateVirusEdgeRadiusDelta (0x1003a49fc).
-                // drawOutlineWithVertices scales by (r*zoom + 10)/(r*zoom), so the
-                // 10 and 5 offsets are screen points, not world units.
-                // Spikes must scale with the virus, not with the screen: a fixed world
-                // delta made them vanish (a plain circle) once zoomed out, and the old
-                // fixed screen rim turned into a thick ring at the same time.
-                let spikeDelta = rW * 0.09
-                // Retail 11" capture: a 40 pt virus shows a 6 pt darker-green rim
-                // (0,228,0) over the (0,255,0) body, i.e. the contour pass grows the
-                // spiked polygon by 6 screen points and the body pass fills right up
-                // to the nominal radius.
-                // Virus contour is proportional to the body (retail: opaque fill out to
-                // r, rim to ~1.13r). A fixed 6-screen-point offset turned into a thick
-                // world-space ring as soon as the camera zoomed out on a big cell.
-                // calculateVirusEdgeRadiusDelta stores r*0.02 + 5 in *world* units, so the
-                // rim grows with the virus exactly as retail does instead of being a fixed
-                // screen ring that thins out as the camera pulls back.
-                let borderOff: Float = rW * 0.02 + 5.0
+                // SoftBodyCellView::calculateVirusEdgeRadiusDelta (0x1003a49fc):
+                // `delta = radius * virusEdgeRadiusMultiplier + 5` in WORLD units, with
+                // `virusEdgeRadiusMultiplier` = 0.02 (GameConfiguration.json). That
+                // delta is the spike height: alternating vertices of the soft-body
+                // polygon are pushed out by it, which is what gives the virus its
+                // crenellated silhouette. It was hardcoded as `rW * 0.09` here - a bare
+                // multiplier with no constant - so the spikes were 1.3x retail's height
+                // on a small virus and 3.6x on a 1000-unit one (90 vs 25).
+                let spikeDelta = rW * 0.02 + 5.0
+                let borderOff: Float = 0.0
                 let bodyOff: Float = 0.0
-                let innerScale: Float = max(0.0, 1.0 - 3.0 / max(0.001, rW * ptZoom))
+                // drawFillingWithVertices (0x1003a528c) insets every non-local fill by
+                // 10 screen points, viruses included.
+                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, rW * ptZoom))
                 if v.deformedVertices.count >= 8 {
                     // calculateVirusEdgeRadiusDelta stores r*0.02 + 5; drawOutlineWithVertices
                     // then draws (r+10)/r and (r+5)/r, and drawFillingWithVertices adds the
@@ -1088,41 +1101,22 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // calcCellVertexCount fallback before the soft-body arrays exist.
                 let minPoints = baseRadius <= 20.0 ? 7 : 10
                 let segCount = max(minPoints, min(1000, Int(floor(max(1, baseRadius * ptZoom)))))
-                // SoftBodyCellView::drawOutlineWithVertices (0x1003a5064): outline at the
-                // collision radius, then the party ring 5 points inside.
-                // drawFillingWithVertices (0x1003a528c) paints an inner disc 10 points inside.
                 let isSmall = baseRadius <= 18.0
-                // Retail passes, `SoftBodyCellView::drawCustom` (0x1003a4654), decompiled and
-                // recorded in PARITY_AUDIT.md section 1:
-                //   1. `drawOutlineWithVertices` (0x1003a5064) at `(r + 10)/r`
-                //   2. body colour band at `(r + 5)/r` with alpha `0x83` (131/255)
-                //   4. `drawFillingWithVertices` (0x1003a528c): local players get
-                //      `0xC0C0C0` at alpha*0.75 over the full radius, everyone else
-                //      gets `(r - 10)/r` in the cell's own colour.
-                // An earlier "thin cell contour" pass replaced these with
-                // `borderOff = 0` / `bodyOff = -rim` / a 12%-of-radius cap and a flat
-                // opaque body, which is why every cell lost its 10 pt rim and the
-                // body band stopped matching the decompiled alpha. The retail
-                // geometry is restored here.
-                // Disassembled retail passes - these are the real numbers, not the audit
-                // doc's:
-                //   drawOutlineWithVertices (0x1003a5064): glScale(1.0) then DRAW -
-                //     i.e. the outline is drawn AT the collision radius, and the
-                //     second (party) ring is `1 - 5/(r*s8)` = (r-5)/r, INSIDE.
-                //   drawFillingWithVertices (0x1003a528c): local player colour
-                //     0xC0C0C0 with alpha*0.75 at scale 1.0 (full radius); everyone
-                //     else `1 - 10/(r*s8)` = (r-10)/r in their own colour.
-                // The previous +10 outline / +5 band grew every cell 10 world units
-                // past its collision radius and added a second ring on top, which is
-                // the "borders too thick / cells too big" report.
+                // Retail passes for an unskinned, non-party cell, `SoftBodyCellView::drawCustom`
+                // (0x1003a4654) -> `drawOutlineWithVertices` (0x1003a5064) ->
+                // `drawFillingWithVertices` (0x1003a528c):
+                //   * the contour is drawn AT the collision radius with every
+                //     channel multiplied by 0.9 (`PlayerCell.borderColor`);
+                //   * the fill is drawn at `1 - 10/(radius * zoom)` in the cell's own
+                //     colour, i.e. a 10-screen-point inset;
+                //   * the local player's own cell gets a 0xC0C0C0 wash over the FULL
+                //     radius at alpha * 0.75.
+                // There is no second body band on this path. The 5-point inner ring
+                // and the 0x83 alpha band live in the `_isPartyCell` branch only, which
+                // is what `showPartyBorder` gates. Painting them here as well stacked a
+                // third disc under every unskinned cell and read as a border twice its
+                // retail width.
                 let borderOff: Float = 0.0
-                // drawOutlineWithVertices (0x1003a5064) normalises its offsets by
-                // `radius * zoom`, so 5 and 10 are fixed screen *points*, never world
-                // units. The band and the fill were 5/10 world units here, which made
-                // the rim a constant fraction of each cell - fat on small cells, thin
-                // on big ones - and it changed thickness every time the camera zoomed.
-                let bodyOff: Float = -5.0 / ptZoom
-                let bodyBandAlpha: Float = 0x83 / 255.0
                 // (r - 10)/r for the non-local fill, with the 10 in points.
                 let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius * ptZoom))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
@@ -1193,38 +1187,19 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         }
                     } else {
                         let borderSIMD = SIMD4<Float>(rgba(c.borderColor).x, rgba(c.borderColor).y, rgba(c.borderColor).z, fillSIMD.w)
-                        // Pass 2: the body colour band at (r + 5)/r, alpha 0x83, so the
-                        // visible rim is the band between (r + 5) and the (r + 10) outline.
-                        let bodyBandSIMD = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, fillSIMD.w * bodyBandAlpha)
-                        let drawBodyBand = skinTex == nil
-                        // Skinned cells: drawSoftBodyCellWithVertices paints the skin on the
-                        // full soft-body polygon and the skin art carries its own dark rim.
-                        // The extra (r+10)/(r+5) outline rings are only for untextured
-                        // bodies, so a skinned cell must not grow a second halo (retail
-                        // capture shows the skin edge itself as the outer border).
+                        // Skinned cells: drawSoftBodyCellWithVertices paints the skin on
+                        // the full soft-body polygon and the skin art carries its own
+                        // rim. The contour disc is only for untextured bodies, so a
+                        // skinned cell must not grow a second halo (retail capture shows
+                        // the skin edge itself as the outer border).
                         let cellBorderOff = borderOff
                         if c.deformedVertices.count >= 8 {
                             appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,
                                               color: borderSIMD)
-                            if drawBodyBand {
-                                // drawOutlineWithVertices (0x1003a5064) party branch: the
-                                // outer ring is drawn at the collision radius and the inner
-                                // ring is scaled by `1 - 5/(radius*zoom)` - 5 points INSIDE,
-                                // not outside. bodyOff is in world units (`-5/ptZoom`), so
-                                // `1 + bodyOff/r` is retail's scale factor with the point
-                                // offset already folded in.
-                                let bodyFactor = 1.0 + bodyOff / max(0.001, baseRadius)
-                                appendDeformedFan(cx: sx, cy: sy, verts: smoothedBodyVerts(c.deformedVertices, factor: CGFloat(bodyFactor)),
-                                                  zoomPx: zoomPx, radiusOffsetWorld: 0, isVirus: false,
-                                                  virusSpikeDeltaWorld: 0, color: bodyBandSIMD)
-                            }
                         } else {
                             appendDiskFan(cx: sx, cy: sy, radius: (rW + cellBorderOff * spawn) * zoomPx, count: segCount,
                                           color: borderSIMD)
-                            if drawBodyBand {
-                                appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW + bodyOff * spawn) * zoomPx), count: segCount, color: bodyBandSIMD)
-                            }
                         }
                     }
                     flushSolid(enc: enc, viewportSize: vpPx)

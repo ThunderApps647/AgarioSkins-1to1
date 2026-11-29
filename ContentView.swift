@@ -2041,6 +2041,8 @@ struct StarToken: Identifiable {
     let id = UUID()
     var position: CGPoint
     var radius: CGFloat = 26
+    /// Slow retail spin so the pickup reads as a star rather than a static pentagon.
+    var spin: CGFloat = 0
 }
 
 /// Star-token world state. The render view reads it in syncRenderBox() and the
@@ -2063,6 +2065,16 @@ final class ArenaStarTokenStore {
 
     func respawn(worldSize: CGFloat) {
         tokens.append(StarToken(position: randomPoint(worldSize: worldSize)))
+    }
+
+    /// Advance the pickup spin. Called from the arena tick so the star reads as a
+    /// rotating pickup rather than a static pentagon.
+    func advance(dt: CGFloat) {
+        guard !tokens.isEmpty else { return }
+        for i in tokens.indices {
+            tokens[i].spin += CGFloat(OriginalGameplay.tokenSpinRadiansPerSecond) * dt
+            if tokens[i].spin > .pi * 2 { tokens[i].spin -= .pi * 2 }
+        }
     }
 
     func reset() {
@@ -2476,6 +2488,10 @@ struct PlayerCell: Identifiable {
     var massToAbsorb: CGFloat = 0
     
     var velocity: CGSize = .zero
+    /// Seconds of split launch left; see `OriginalGameplay.splitLaunchSeconds`. While
+    /// > 0 the movement loop suppresses the steering step, because `velocity` is
+    /// already carrying the piece at retail's launch speed and the two must not stack.
+    var launchTimer: CGFloat = 0
     var aiMovementDirection: CGSize = .zero
     
     var mergeTimer: TimeInterval = 30
@@ -5486,6 +5502,7 @@ struct ContentView: View {
                 }
                 handleTokenCollision(index: cellIndex)
                 handleVirusCollision(index: cellIndex)
+                ArenaStarTokenStore.shared.advance(dt: deltaTime)
                 // Virus collision may remove/respawn viruses, so refresh before flying-mass
                 // shots query the shared buckets.
                 if virusIndexDirty {
@@ -10647,12 +10664,31 @@ struct ContentView: View {
             }
 
             let dirMag = hypot(dirX, dirY)
-            // A live split/virus impulse carries the cell's direction on its own; adding
-            // the steering step on top would double retail's speed (retail's child has
-            // direction(+0x24) x speed(+0x18) and no `+0x38` impulse at all). Steering
-            // resumes once the impulse has decayed below the cut-off.
-            let impulseLive = (playerCells[i].velocity.width != 0 || playerCells[i].velocity.height != 0)
-            if dirMag > 0.0001 && !impulseLive {
+            // Split launch. Retail's `sub_100046FE8` writes `+0x18 = speed(childRadius)`
+            // (no `+0x38` impulse), and the movement integrator at 0x10004c7e4 then moves
+            // the piece on `direction(+0x24) x speed(+0x18)`. The Swift re-derives its
+            // direction from the cursor every frame, so with `velocity = 0` the two
+            // halves converge and the split reads as nothing happening; with `velocity`
+            // carrying the launch AND steering also running, the two sum to double
+            // retail's speed. The gate: carry the launch at retail's magnitude and
+            // suppress steering only while it is live, so they cannot stack.
+            //
+            // The previous gate was `velocity != 0`, which never expired while the cell
+            // kept moving - so every split piece stayed unsteerable and the parent
+            // crawled. `launchTimer` is what actually retires the launch.
+            var launchActive = playerCells[i].velocity.width != 0 || playerCells[i].velocity.height != 0
+            if launchActive {
+                if playerCells[i].launchTimer > 0 {
+                    playerCells[i].launchTimer -= dt
+                } else {
+                    launchActive = false
+                }
+            }
+            if !launchActive {
+                playerCells[i].velocity = .zero
+                playerCells[i].launchTimer = 0
+            }
+            if dirMag > 0.0001 && !launchActive {
                 let k: CGFloat
                 var step: CGFloat
                 if isStopped {
@@ -10812,6 +10848,10 @@ struct ContentView: View {
                     name: cells[index].name, skinName: cells[index].skinName, isBot: cells[index].isBot,
                     isFeedBot: cells[index].isFeedBot, aiSkillTier: cells[index].aiSkillTier
                 )
+                // The launch lives for a fixed window and then hands control back to the
+                // steering step. `velocity` alone cannot carry that state: it is also the
+                // thing the movement loop tests to decide whether steering is suppressed.
+                newCell.launchTimer = OriginalGameplay.splitLaunchSeconds
                 newCell.splitImmunityTimer = OriginalGameplay.splitCellCollideSeconds
                 newCell.immuneToCellID = cells[index].id
                 // Font lineage: ONLY the new piece coming out of an at/above-threshold
@@ -10931,6 +10971,10 @@ struct ContentView: View {
     }
     
     private func handleTokenCollision(index: CellIndex) {
+        // Star pickups eat independently of food tokens: the food guard below used
+        // to `return` before this block ever ran, so on any tick where the food array
+        // was momentarily empty the gold stars were simply never consumed.
+        handleStarTokenCollision()
         guard !tokens.isEmpty else { return }
         var collected: [Int] = []
         
@@ -10980,40 +11024,50 @@ struct ContentView: View {
             tokenIndexDirty = true
         }
 
-        // Gold star pickups: retail spawns these in the arena, not on the HUD.
+        }
+
+    /// Gold star pickups: retail spawns these in the arena, not on the HUD.
+    /// Kept out of `handleTokenCollision`'s food guard so the stars are consumed on
+    /// every tick regardless of food state, and called directly by the online view.
+    private func handleStarTokenCollision() {
+        let stars = ArenaStarTokenStore.shared.tokens
+        guard !stars.isEmpty && !playerCells.isEmpty else { return }
         let starWorld = CGFloat(OriginalGameplay.offlineArenaSideLength)
         var starEaten: [Int] = []
-        if !ArenaStarTokenStore.shared.tokens.isEmpty && !playerCells.isEmpty {
-            for (starIdx, star) in ArenaStarTokenStore.shared.tokens.enumerated() {
-                var eaterID: UUID? = nil
-                for cell in playerCells {
-                    let eatDistance = max(0, cell.cachedVisualRadius + star.radius * 0.25)
-                    let dx = cell.position.x - star.position.x
-                    let dy = cell.position.y - star.position.y
-                    if dx * dx + dy * dy < eatDistance * eatDistance {
-                        eaterID = cell.id
-                        break
-                    }
-                }
-                if let eaterID {
-                    consumeAnimations.append(ConsumedPickupAnimation(
-                        kind: .token,
-                        position: star.position,
-                        eaterCellID: eaterID))
-                    starEaten.append(starIdx)
+        for (starIdx, star) in stars.enumerated() {
+            var eaterID: UUID? = nil
+            for cell in playerCells {
+                // Contact, same rule as the food-token pass: the soft-body contour
+                // bulges past the nominal radius, so requiring the centre to be inside
+                // the star left a visible gap.
+                let eatDistance = max(0, cell.cachedVisualRadius + star.radius * 0.35)
+                if eatDistance <= 0 { continue }
+                let dx = cell.position.x - star.position.x
+                if dx < -eatDistance || dx > eatDistance { continue }
+                let dy = cell.position.y - star.position.y
+                if dy < -eatDistance || dy > eatDistance { continue }
+                if dx * dx + dy * dy < eatDistance * eatDistance {
+                    eaterID = cell.id
+                    break
                 }
             }
-        }
-        if !starEaten.isEmpty {
-            for i in starEaten.sorted(by: >) where i < ArenaStarTokenStore.shared.tokens.count {
-                ArenaStarTokenStore.shared.tokens.remove(at: i)
+            if let eaterID {
+                consumeAnimations.append(ConsumedPickupAnimation(
+                    kind: .token,
+                    position: star.position,
+                    eaterCellID: eaterID))
+                starEaten.append(starIdx)
             }
-            ArenaStarTokenStore.shared.collected += starEaten.count
-            tokenCount += starEaten.count
-            for _ in starEaten { ArenaStarTokenStore.shared.respawn(worldSize: starWorld) }
         }
+        guard !starEaten.isEmpty else { return }
+        for i in starEaten.sorted(by: >) where i < ArenaStarTokenStore.shared.tokens.count {
+            ArenaStarTokenStore.shared.tokens.remove(at: i)
+        }
+        ArenaStarTokenStore.shared.collected += starEaten.count
+        tokenCount += starEaten.count
+        for _ in starEaten { ArenaStarTokenStore.shared.respawn(worldSize: starWorld) }
     }
-    
+
     private func handleVirusCollision(index: CellIndex) {
         guard !viruses.isEmpty else { return }
         var virusIndicesToRemove: [Int] = []
