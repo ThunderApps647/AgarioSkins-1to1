@@ -1094,7 +1094,11 @@ final class SrvWorld {
         let startPosition = SrvVec2(x: cell.position.x + travelDirection.x * spawnDistance,
                                  y: cell.position.y + travelDirection.y * spawnDistance)
         let speedVariation = Double.random(in: (1.0 - OriginalGameplay.spawnFoodVelocityVariation)...(1.0 + OriginalGameplay.spawnFoodVelocityVariation))
-        let initialSpeed = OriginalGameplay.ejectImpulsePerSecond * speedVariation * min(1.6, max(0.30, distanceScale))
+        // Retail's eject impulse (0x10004542c) is `onShootFoodVelocity * (1 +- rand)`
+        // with no baseVelocityCompensation term - see ContentView's eject for the
+        // disassembly. `ejectImpulsePerSecond` is that value x20, which made pellets
+        // fly a twentieth of the arena.
+        let initialSpeed = OriginalGameplay.onShootFoodVelocity * speedVariation * min(1.6, max(0.30, distanceScale))
 
         var pellet = SrvEjected(id: newID(), ownerID: cell.ownerID,
                              position: borderSafeEjectedPosition(startPosition),

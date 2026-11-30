@@ -2555,7 +2555,7 @@ struct PlayerCell: Identifiable {
     var aiAggression: CGFloat = 0.5
     var aiCaution: CGFloat = 0.5
     
-    init(ownerID: UUID, position: CGPoint, mass: CGFloat, targetMass: CGFloat, velocity: CGSize = .zero, mergeTimer: TimeInterval = 30, canMerge: Bool = false, splitTimer: TimeInterval = 0, color: Color, name: String, skinName: String? = nil, isBot: Bool = false, isFeedBot: Bool = false, isRemoteHuman: Bool = false, aiSkillTier: BotSkillTier? = nil) {
+    init(ownerID: UUID, position: CGPoint, mass: CGFloat, targetMass: CGFloat, velocity: CGSize = .zero, heading: CGSize = .zero, mergeTimer: TimeInterval = 30, canMerge: Bool = false, splitTimer: TimeInterval = 0, color: Color, name: String, skinName: String? = nil, isBot: Bool = false, isFeedBot: Bool = false, isRemoteHuman: Bool = false, aiSkillTier: BotSkillTier? = nil) {
         self.ownerID = ownerID
         self.position = position
         self.mass = mass
@@ -2567,6 +2567,7 @@ struct PlayerCell: Identifiable {
         self.cachedMovementSpeed = OriginalGameplay.speed(forMass: mass)
         self.cachedMovementMass = mass
         self.velocity = velocity
+        self.heading = heading
         self.aiMovementDirection = .zero
         self.mergeTimer = mergeTimer
         self.canMerge = canMerge
@@ -6223,7 +6224,18 @@ struct ContentView: View {
             y: cell.position.y + baseDirection.height * edgeDistance
         )
         let speedVariation = Double.random(in: (1.0 - OriginalGameplay.spawnFoodVelocityVariation)...(1.0 + OriginalGameplay.spawnFoodVelocityVariation))
-        let initialSpeed = CGFloat(OriginalGameplay.ejectImpulsePerSecond * speedVariation * min(1.6, max(0.30, distanceScale)))
+        // Retail's eject impulse (0x10004542c): the pellet's `+0x38` impulse object
+        // is set to `{ direction, onShootFoodVelocity * (1 +- rand) }` where rand is
+        // uniform in `[-arena->[0x1d0], +arena->[0x1d0]]` - `spawnFoodVelocityVariation`
+        // - and `arena->[0x1d8]` holds `onShootFoodVelocity` as a DOUBLE. There is no
+        // `baseVelocityCompensation` (x20) term anywhere in that path.
+        //
+        // The port used `ejectImpulsePerSecond` (= onShootFoodVelocity x 20 = 2000),
+        // i.e. 20x retail, so pellets flew a twentieth of the arena instead of
+        // stopping next to the cell that fired them. `distanceScale` is the port's
+        // own scaling of the same idea (retail clamps the aim length instead) and is
+        // kept, since it is what makes the pellet land at the cursor.
+        let initialSpeed = CGFloat(OriginalGameplay.onShootFoodVelocity * speedVariation * min(1.6, max(0.30, distanceScale)))
 
         massManager.add(position: startPosition,
                         direction: travelDirection,
@@ -10688,7 +10700,7 @@ struct ContentView: View {
                 let current = playerCells[i].heading
                 if current == .zero
                     || acos(min(1.0, max(-1.0, aimUnit.width * current.width + aimUnit.height * current.height)))
-                        > CGFloat(OriginalGameplay.splitDirectionAngleVariation) + 0.05 {
+                        > CGFloat(OriginalGameplay.directionAngleVariation) + 0.05 {
                     playerCells[i].heading = aimUnit
                 }
             }
