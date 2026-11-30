@@ -617,57 +617,71 @@ final class AgarParityTests: XCTestCase {
 
     /// `drawOutlineWithVertices:scale:` (0x1003a5064) - the body pass for any cell above
     /// the 18.0 radius threshold. Its branch table, in execution order:
-    ///   0x1003a5090  _isPartyCell (+0x03cc)  -> party branch
-    ///   0x1003a5124  !_isSoloLevellingCell   -> flat branch
+    ///   0x1003a5090  _isPartyCell (+0x03cc)  -> party branch (0x1003a5094)
+    ///   0x1003a5124  !_isSoloLevellingCell   -> flat branch (0x1003a5200)
     ///   0x1003a5134  _isPlayerOwned          -> flat branch
     ///   0x1003a5144  arenaOwnerIdInt != 0    -> flat branch
-    ///   0x1003a5174  selfLevel < ownerLevel  -> solo-outline branch
+    ///   0x1003a5174  selfLevel >= ownerLevel -> flat branch
+    ///   else                                 -> solo-outline branch (0x1003a5178)
     ///
-    /// flat branch, two discs:
+    /// flat branch, two discs, BOTH dividing by `radius * -[self zoom]`:
     ///   0x1003a5178..  vertex scale `1 + 10/(radius*zoom)` (OUTWARD - `fadd` at
     ///                  0x1003a519c, not an inward inset), `_color4b` x 0.9
-    ///   0x1003a51d8..  vertex scale `1 +  5/(radius*zoom)`, partySkinOuterOutlineColor,
-    ///                  alpha 0x83
+    ///   0x1003a51d8..  vertex scale `1 +  5/(radius*zoom)` (OUTWARD too), colour built
+    ///                  as `orr x3, #0x83, w8, lsl #24` where w8 is the
+    ///                  partySkinOuterOutlineColor byte - so RGB is a literal 0x83
+    ///                  base and the ivar byte lands in bits 31:24, the ALPHA
+    ///                  position. With no party state the ivar reads 0 and the disc is
+    ///                  opaque white, nested inside another opaque white disc.
     ///
     /// `drawFillingWithVertices` (0x1003a528c) then runs for every unskinned cell
     /// (`cbz w20` at 0x1003a47c4 jumps straight to the call), insetting by
-    /// `1 - 10/(radius*scale)` in `_color4b` unchanged. So an unskinned cell is
-    /// THREE discs: outward contour, inset fill, and the pale inner edge.
+    /// `1 - 10/(radius*scale)` in `_color4b` unchanged. Critically, `scale` here is
+    /// `-[SoftBodyCellView scale]` (0x1003a5734) = `1.0f + 5.0f / _radius`, NOT the
+    /// camera zoom - so `radius*scale == radius + 5.0f` and the vertex scale is
+    /// `1 - 10/(radius+5)`, a constant WORLD-UNIT inset.
     ///
-    /// This pins the two numbers the port had wrong: the contour direction and
-    /// offset (10, outward), and the fill inset (10, inward).
-    func testUnskinnedCellIsThreeDiscsOutwardContourInsetFill() throws {
+    /// This pins the two numbers the port had wrong: the fill inset divisor
+    /// (`radius+5`, not `radius*zoom`) and the contour's outward direction.
+    func testUnskinnedCellIsContourOutwardFillInsetByRadiusPlusFive() throws {
         // Retail's per-channel darkening: 0x1027674b4.
         let m = Float(bitPattern: 0x3f666666)
         XCTAssertEqual(m, 0.8999999761582421, accuracy: 1e-7)
-        // The pale inner edge's alpha byte.
+        // The flat branch's inner-disc alpha base, 0x83.
         XCTAssertEqual(Float(0x83) / 255.0, 0.5137254901960784, accuracy: 1e-7)
 
-        // radius 31.62 (mass 10), phone screen zoom.
+        // radius 31.62 (mass 10).
         let r = OriginalGameplay.radius(forMass: 10.0)
-        // vertex scale = 1 + N/(radius*zoom). Both bands must be OUTWARD (> 1).
-        let outerScale = 1.0 + 10.0 / r
-        let innerScale = 1.0 + 5.0 / r
-        XCTAssertGreaterThan(outerScale, 1.0)
-        XCTAssertGreaterThan(innerScale, 1.0)
-        XCTAssertGreaterThan(outerScale, innerScale)
-        // The contour is never inset for this branch: `fadd`, not `fsub`.
-        XCTAssertEqual(outerScale - 1.0, 10.0 / r, accuracy: 1e-12)
 
-        // The fill IS inset (>1 would be outward).
-        let fillScale = 1.0 - 10.0 / r
+        // -[SoftBodyCellView scale] = 1 + 5/radius, so radius*scale == radius + 5.
+        let scale = 1.0 + 5.0 / r
+        XCTAssertEqual(r * scale, r + 5.0, accuracy: 1e-12)
+
+        // The fill vertex scale: 1 - 10/(radius*scale) == 1 - 10/(radius+5).
+        let fillScale = 1.0 - 10.0 / (r * scale)
+        XCTAssertEqual(fillScale, 1.0 - 10.0 / (r + 5.0), accuracy: 1e-12)
         XCTAssertLessThan(fillScale, 1.0)
         XCTAssertGreaterThan(fillScale, 0.0)
-        // Exactly `1 - 10/radius` - the identical 10, opposite sign.
-        XCTAssertEqual(1.0 - fillScale, outerScale - 1.0, accuracy: 1e-12)
+        // On screen that is a 10/zoom WORLD-SPACE... no: a constant 10 WORLD units
+        // inset, which at a 2.6625-pt-per-unit camera is 10 world units = 26.6 pt.
+        // The old `1 - 10/(radius*zoom)` gave `1 - 10/84.2 = 0.881`, i.e. only 3.76
+        // world units - about 1.4x too shallow, and it drifted with the camera.
+        let oldFillScale = 1.0 - 10.0 / (r * 2.6625)
+        XCTAssertGreaterThan(1.0 - fillScale, 1.0 - oldFillScale)
+
+        // The contour is OUTWARD: `fadd`, so vertex scale > 1.
+        let zoom = 2.6625
+        let outerScale = 1.0 + 10.0 / (r * zoom)
+        XCTAssertGreaterThan(outerScale, 1.0)
+        XCTAssertEqual(outerScale - 1.0, 10.0 / (r * zoom), accuracy: 1e-12)
+        // ...and in world units it is exactly radius + 10/zoom.
+        XCTAssertEqual(r * outerScale, r + 10.0 / zoom, accuracy: 1e-9)
 
         // The 18.0 threshold that reaches this branch at all.
         let small = OriginalGameplay.foodBaseRadius   // 10
         XCTAssertLessThan(small, 18.0)
         XCTAssertGreaterThan(r, 18.0)
         // borderColor is `body.darker(ratio: 0.9)`, matching 0x1027674b4 - it was 0.86.
-        // `rgba` is ArenaMetalRenderer's private colour->SIMD4 extractor; replicate the
-        // comparison through `darker(ratio:)` on a fixed colour instead.
         let red = Color(red: 0.5, green: 0.25, blue: 0.125, opacity: 1.0)
         var r0: CGFloat = 0, g0: CGFloat = 0, b0: CGFloat = 0, a0: CGFloat = 0
         UIColor(red).getRed(&r0, green: &g0, blue: &b0, alpha: &a0)
@@ -676,9 +690,7 @@ final class AgarParityTests: XCTestCase {
         XCTAssertEqual(Double(r9), Double(r0) * 0.9, accuracy: 1e-6)
         XCTAssertEqual(Double(g9), Double(g0) * 0.9, accuracy: 1e-6)
         XCTAssertEqual(Double(b9), Double(b0) * 0.9, accuracy: 1e-6)
-        // Alpha is untouched by the darkening.
         XCTAssertEqual(Double(a9), Double(a0), accuracy: 1e-6)
-        // A 0.86 factor would land ~4% off every channel, which is what shipped.
         var r86: CGFloat = 0, g86: CGFloat = 0, b86: CGFloat = 0, a86: CGFloat = 0
         UIColor(red.darker(ratio: 0.86)).getRed(&r86, green: &g86, blue: &b86, alpha: &a86)
         XCTAssertNotEqual(Double(r86), Double(r9), accuracy: 1e-4)

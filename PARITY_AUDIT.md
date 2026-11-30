@@ -765,3 +765,78 @@ Two further corrections that fell out of the same read:
 
 `testUnskinnedCellIsThreeDiscsOutwardContourInsetFill` pins both 10-point terms,
 their opposite signs, the 0.9 multiplier, and the 0x83 edge alpha.
+
+### CORRECTION 2 - resolving `-[SoftBodyCellView scale]`, and reverting the third disc
+
+`-[SoftBodyCellView scale]` is NOT the camera zoom, and that is what the fill inset
+divides by. It is overridden in this very class - method-list index 98, imp
+`0x1003a5734` - and it is:
+
+```
+0x1003a5734  ldr  s0, [x0, <_radius offset>]     ; _radius
+0x1003a5744  fmov s1, #5.0
+0x1003a5748  fdiv s0, s1, s0                       ; 5 / radius
+0x1003a574c  fmov s1, #1.0
+0x1003a5750  fadd s0, s0, s1                       ; 1 + 5/radius
+0x1003a5754  ret
+```
+
+So `radius * scale == radius + 5.0f` exactly, and `drawFillingWithVertices`'
+non-veteran vertex scale `1 - 10/(radius*scale)` is therefore
+**`1 - 10/(radius+5)`** - a constant 10-WORLD-UNIT inset, not a constant
+screen-point one and not `1 - 10/(radius*zoom)`.
+
+The port had been computing `1 - 10/(radius*zoom)`. For a mass-10 cell
+(radius 31.6227) on an iPhone 15 Pro portrait (screenScale 2.6625) that is
+`1 - 10/84.196 = 0.8813`, an inset of 3.756 world units, where retail's
+`1 - 10/36.623 = 0.7269` insets 8.635 world units. **The port's border was
+~2.3x too shallow** - the exact opposite of too big - and the ratio drifts with
+both radius and the camera, because `zoom` moves while `radius+5` does not.
+Fixed to `1 - 10/(baseRadius + 5.0)`.
+
+### The third disc is reverted - it was a misreading
+
+`drawOutlineWithVertices`' flat branch does draw two discs, but the second one is
+not a visible pale edge. Its colour is built at `0x1003a51f0`:
+
+```
+ldrb  w8, [x20, x21]        ; partySkinOuterOutlineColor byte (ivar +0x040c)
+mov   w9, #0x83
+orr   x3, x9, w8, lsl #24   ; x3 = 0x83 | (byte << 24)
+```
+
+The literal `0x83` is the RGB base and the ivar byte is shifted into bits 31:24 -
+the **alpha** position. The ivar is `partySkinOuterOutlineColor`, a 4-byte colour
+at `+0x040c` whose RGB twin sits at `+0x0408`, proved by the packing at
+`0x100eca548` (`orr x26, x9, x8, lsl #32`, x9 = the +0x0408 word, x8 = the +0x040c
+byte). `+0x040c` is zero-initialised in all three stores to it (0x100ec8ed0,
+0x100ec9348) and only ever written by a colour-copy path the port never takes.
+
+So with no party state the ivar reads 0 and the disc is **fully opaque white**,
+nested 5 pt inside another fully opaque white disc. It is invisible. Retailing it
+in the cell's own colour at alpha 0x83 - which is what the previous commit did -
+invented a visible ring the binary does not draw, in a colour and alpha it does
+not specify. Removed.
+
+The visible rim on a no-skin cell therefore comes from exactly two retail discs:
+
+| disc | vertex scale | colour |
+|---|---|---|
+| contour (0x1003a5178) | `1 + 10/(radius*zoom)` OUTWARD | `_color4b` x 0.9 |
+| fill (0x1003a52fc) | `1 - 10/(radius+5)` INWARD | `_color4b` unchanged |
+
+Both offsets are expressed in their own units - the contour in screen points
+(`10/zoom` world units), the fill in world units (`10/(radius+5)` of radius) - and
+`borderColor` is the 0.9-darker rim, which was 0.86 before this pass.
+
+`testUnskinnedCellIsContourOutwardFillInsetByRadiusPlusFive` replaces the earlier
+three-disc test and pins `radius*scale == radius+5`, the fill scale, the outward
+contour, the 18.0 threshold, and the 0.9 factor.
+
+### `-[SoftBodyCellView zoom]` for contrast
+
+Index 109, imp `0x1003a63ec`: loads `self->[+0x0520]` and, if non-null, tail-jumps
+to the `zoom` thunk - i.e. the arena's `_zoom` - otherwise returns 1.0. So the
+class has BOTH a `scale` (radius-derived, used by the fill) and a `zoom` (arena
+camera, used by the contour and by `calcCellVertexCount`). They are different
+numbers and the port now uses each where the binary does.

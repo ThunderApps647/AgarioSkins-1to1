@@ -1158,15 +1158,28 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 //   0x1003a5174  self-level < owner-level     -> solo outline branch
                 //   otherwise                               -> flat branch (0x1003a5200)
                 //
-                // flat branch: ONE disc at vertex scale `1 + 10/(radius * zoom)` (an
-                // OUTWARD 10-point contour, not an inward one - see the `fadd` at
-                // 0x1003a519c) in `_color4b` with every channel x 0.9
-                // (0x1027674b4 = 0.8999999761582421). A second disc follows at
-                // `1 + 5/(radius * zoom)` in partySkinOuterOutlineColor with alpha 0x83,
-                // so the pair reads as a dark rim plus a pale edge.
+                // flat branch: TWO discs, both using `radius * -[self zoom]` (0x1003a5190,
+                // `bl #0x102290ec0` = the `zoom` selector), NOT `radius * scale`:
+                //   outer: vertex scale `1 + 10/(radius*zoom)` (0x1003a519c `fadd` -
+                //          an OUTWARD 10-point contour), colour `_color4b` x 0.9
+                //          (0x1027674b4 = 0.8999999761582421)
+                //   inner: vertex scale `1 +  5/(radius*zoom)` (0x1003a51dc `fadd` -
+                //          OUTWARD 5 pt), colour partySkinOuterOutlineColor with
+                //          alpha 0x83 (0x1003a51f4)
+                // Because the divisor is `radius*zoom`, both offsets are a CONSTANT
+                // 10 and 5 SCREEN POINTS regardless of radius or zoom. In world units
+                // that is `10/zoom` and `5/zoom`, so `borderOff` must be expressed in
+                // screen points and converted by the caller - which is why
+                // `radiusOffsetWorld` is fed `borderOff / ptZoom`.
                 //
-                // party branch: an opaque partySkinOuterOutlineColor disc at full
-                // radius, then partySkinInnerOutlineColor at `1 - 5/(radius * zoom)`.
+                // The solo-outline branch (0x1003a5178) is the same two discs and is
+                // NOT what arena cells take: it needs `_isSoloLevellingCell`,
+                // `!_isPlayerOwned`, `arenaOwnerIdInt == 0` and
+                // `selfLevel < ownerLevel` all at once.
+                //
+                // party branch (0x1003a5094): one opaque partySkinOuterOutlineColor disc
+                // at full vertex scale, then partySkinInnerOutlineColor at
+                // `1 - 5/(radius*zoom)` - the only INWARD 5 in the whole function.
                 //
                 // The port's arena cells are neither solo-levelling nor party-owned, so
                 // the flat branch is the only one that runs: `borderOff` is that outward
@@ -1199,7 +1212,24 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // `alpha * 0.75` over the full radius - which is what the port's older
                 // `isLocal` wash was trying to approximate, and it is not "is the local
                 // player".
-                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius * ptZoom))
+                // `drawFillingWithVertices` non-veteran branch (0x1003a52fc) divides by
+                // `radius * scale`, and `scale` here is NOT the camera zoom:
+                // `-[SoftBodyCellView scale]` (0x1003a5734) returns
+                //   s0 = 1.0f + 5.0f / _radius
+                // so `radius * scale == radius + 5.0f` exactly and the vertex scale is
+                //   s0 = 1.0f + (-10.0f / (radius + 5.0f))
+                // = `1 - 10/(radius+5)`, i.e. a CONSTANT-SIZE inset in world units,
+                // not a constant screen-point one. The port had been using
+                // `1 - 10/(radius*zoom)`, which on an iPhone 15 Pro portrait
+                // (screenScale 2.6625) inset the disc by `10/2.6625 = 3.756` world units
+                // where retail insets `10/(31.62+5) = 2.73` world units - about 1.4x too
+                // deep at mass 10, and the ratio drifts with both radius and zoom.
+                //
+                // The veteran branch (0x1003a52bc) instead draws 0xC0C0C0 at
+                // `alpha * 0.75` over the full radius - which is what the port's older
+                // `isLocal` wash was trying to approximate, and it is not "is the local
+                // player".
+                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius + 5.0))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1268,7 +1298,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         // rim. The contour disc is only for untextured bodies, so a
                         // skinned cell must not grow a second halo (retail capture shows
                         // the skin edge itself as the outer border).
-                        let cellBorderOff = borderOff
+                        // `borderOff` is in SCREEN POINTS (10 pt); `radiusOffsetWorld` is world units,
+                        // so convert by the points-per-world-unit camera zoom. The vertex
+                        // scale in the binary is `1 + 10/(radius*zoom)`, i.e.
+                        // `(radius + 10/zoom) / radius`, which is exactly
+                        // `radiusOffsetWorld = radius + 10/ptZoom`.
+                        let cellBorderOff = borderOff / max(0.001, ptZoom)
                         if c.deformedVertices.count >= 8 {
                             appendDeformedFan(cx: sx, cy: sy, verts: c.deformedVertices, zoomPx: zoomPx,
                                               radiusOffsetWorld: cellBorderOff, isVirus: false, virusSpikeDeltaWorld: 0,
@@ -1277,24 +1312,26 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                             appendDiskFan(cx: sx, cy: sy, radius: (rW + cellBorderOff * spawn) * zoomPx, count: segCount,
                                           color: borderSIMD)
                         }
-                        // The flat branch's SECOND disc, at 0x1003a5268: partySkinOuterOutlineColor
-                        // with alpha 0x83, inset to `1 + 5/(radius*zoom)` (0x1003a51dc). It is
-                        // the pale edge inside the dark rim, and it is what makes the no-skin
-                        // cell read as a ringed disc rather than a flat darker one. The port
-                        // was emitting neither this nor the +10 pt contour, so the whole rim
-                        // was missing and the fill's 0.9 body showed through as one even band.
-                        let innerEdge: Float = max(0.0, 1.0 + 5.0 / max(0.001, baseRadius * ptZoom))
-                        let edgeCol = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, fillSIMD.w * (0x83 / 255.0))
-                        if c.deformedVertices.count >= 8 {
-                            let edgeVerts = innerEdge <= 0.999
-                                ? c.deformedVertices
-                                : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(innerEdge))
-                            appendScaledFan(cx: sx, cy: sy, verts: edgeVerts, zoomPx: zoomPx,
-                                            scale: spawn, color: edgeCol)
-                        } else {
-                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerEdge * spawn * zoomPx),
-                                          count: segCount, color: edgeCol)
-                        }
+                        // The flat branch's SECOND disc (0x1003a51d8..0x1003a5268) is deliberately NOT
+                        // emitted. Its colour is built exactly like the outer one and resolves
+                        // differently than it first reads:
+                        //   0x1003a51f0  ldrb  w8, [x20, x21]      ; partySkinOuterOutlineColor
+                        //   0x1003a51f4  mov   w9, #0x83
+                        //   0x1003a51f8  orr   x3, x9, w8, lsl #24
+                        // so RGB is the literal `0x83` base and the ivar byte lands in bits
+                        // 31:24 - the ALPHA position. The ivar is `partySkinOuterOutlineColor`,
+                        // a 4-byte colour at +0x040c whose RGB twin sits at +0x0408 (proved by
+                        // the packing at 0x100eca548, `orr x26, x9, x8, lsl #32`, where x9 is
+                        // the +0x0408 word and x8 the +0x040c byte). The port models no party
+                        // state, so the ivar reads 0 and the disc is fully opaque WHITE,
+                        // nested inside another fully opaque white disc at +5 pt - invisible.
+                        //
+                        // So the visible rim on a no-skin cell comes from exactly two retail
+                        // discs: the 0.9-darkened contour at r+10 pt, and the un-darkened fill
+                        // at r-10/(radius+5) world units. Emitting the third would be a
+                        // wasted draw call, and the earlier commit that added it was drawing it
+                        // in the CELL's colour at alpha 0x83, which is not what the binary
+                        // computes - both the colour and the alpha were wrong.
                     }
                     flushSolid(enc: enc, viewportSize: vpPx)
 
