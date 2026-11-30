@@ -376,3 +376,121 @@ emulator) and asserts for every vector that `childSize == radius(parentMass) *
 halfSizeForSplitting`, that `binaryRaw == velocityMultiplier * pow(childSize,
 inputFactorPow)`, and that `speed(forRadius: childSize) == binaryRaw *
 baseVelocityCompensation`.
+
+## Section 7 - Systematic arena physics/visual pass (commit 26e0313)
+
+Every item below was read out of the retail Mach-O, not modelled. The call graph
+was rebuilt first: the earlier blocker was that `drawOutlineWithVertices:scale:`,
+`drawFillingWithVertices:scale:`, `calcCellVertexCount` and friends have **zero
+direct `bl` callers** - they are reached through `objc_msgSend` thunks, and the
+first two scans used the wrong thunk entry address (TAIL-8 instead of TAIL-12,
+i.e. the `ldr` instead of the `adrp`) and an unscaled immediate. With those
+fixed, 39,983 thunks resolve and `Build/thunks4.json` + `Build/blmap2.json`
+carry the whole graph.
+
+### Draw chain (the cell path, resolved end to end)
+
+```
+drawCustom                                       0x1003a4654
+  -> drawSkinTextureWithVertices:texCoordinates:scale:     [skin only]
+  -> drawSoftBodyCellWithVertices:scale:         0x1003a4e70
+       radius <= 18 -> ONE pass, FULL radius, `_color4b`   0x1003a4ec4
+       radius >  18 -> tail-b drawOutlineWithVertices:scale: 0x1003a4ec0
+  -> drawFillingWithVertices:scale:              0x1003a528c
+       gated on `_isVeteranLocked` (+0x03d5) at 0x1003a481c -
+       `cbz` to 0x1003a4830 skips the call entirely
+```
+
+`drawOutlineWithVertices`'s flat branch (0x1003a5200) is ONE pass at the FULL
+radius with every `_color4b` channel multiplied by 0.9
+(`0x1027674b4 = 0.8999999761582421`). Consequences, all now in the port:
+
+* an unskinned, non-party cell is a single flat pass - the inset "fill" disc the
+  port painted under every unskinned cell does not exist and is deleted;
+* `isSmall` is retail's own 18.0 threshold, and `PlayerCell.borderColor` is
+  already `body.darker(ratio: 0.9)`, so the two branches are the two retail
+  passes exactly;
+* the 0xC0C0C0 wash is gone: `_isVeteranLocked` is a veteran-locked skin, not
+  "is the local player";
+* party cells keep their genuine two-pass ring (`_isPartyCell`, +0x03cc);
+* the virus's third (inset-core) disc is deleted for the same veteran-only
+  reason.
+
+### Virus geometry (read off `calcVerticesInto:` 0x1003a4900)
+
+```
+outVertex[i] = unitVertex[i] * (radius[i] + (i even && virusFlag ? delta : 0))
+   radius[i]    = `_animatedRadiusArray`[i] (+0x04b0), or `_radius` when
+                  `isSimpleDraw`
+   delta        = `_currentVirusEdgeRadiusDelta` (+0x04d0), written by
+                  `calculateVirusEdgeRadiusDelta` (0x1003a49fc) as
+                  `radius * virusEdgeRadiusMultiplier + 5`
+```
+
+So the spike height is `radius * mult + 5` on EVEN vertices only - which is what
+`appendDeformedFan`'s `virusSpikeDeltaWorld` already models. The port's old
+`rW * 0.09` had no constant term and 4.5x the multiplier; it is now retail's
+formula. The uniform contour offset is 0, so the silhouette is the spiked
+polygon itself rather than a fatter copy.
+
+### Split (read end to end, three separate functions)
+
+| site | what it does |
+|---|---|
+| `sub_100046FE8` | `new->[0x18] = sub_100047320(childSize)`; `new->[0x24] = {s1, s2}` (the jittered split angle); **no write to +0x38** |
+| `sub_10004615c` (ctor) | `str xzr, [x0, #0x38]` at 0x1000461b4 - impulse confirmed NULL; `+0x18`/`+0x20` zeroed |
+| `0x10004c7e4` (integrator) | moves on `heading(+0x24) * speed(+0x18) * timeFactor`; impulse term is `cbz x9 -> movi d2, 0` |
+
+There is **no burst, no decay and no launch window** in retail. A split piece
+keeps the split angle as its heading until the input handler rewrites `+0x24`,
+and the only thing separating it from the parent is that the parent keeps its
+own heading. `PlayerCell.heading` is the port's `+0x24`; `executeSplit` writes
+the jittered angle into it and the movement loop moves on the heading, replacing
+it with the cursor aim only when the aim moves further than the split's own
++/-0.2 rad jitter (`directionAngleVariation`).
+
+### Wall squash - VERIFIED, no change needed
+
+`0x10004c888`: `margin = arena->[0x88] * radius`, then clamp both axes to
+`[margin, (float)arena->[0x13c] - margin]`. That is exactly the port's
+`clampSquashPosition` (`percentageOfCellToSquash * radius`, arena side length).
+
+### Ejected mass - WAS 20x TOO FAST, FIXED
+
+`0x10004542c`:
+
+```
+d8 = arena->[0x1d8]                  ; onShootFoodVelocity, a DOUBLE
+s1 = arena->[0x1d0]                  ; spawnFoodVelocityVariation
+s0 = -s1 ; rand(0, s0)               ; uniform in [-var, +var]
+d0 = fmadd d0, d8, d8                ; onShootFoodVelocity * (1 +- rand)
+stp {direction, d0} ; set cell->[0x38]
+```
+
+No `baseVelocityCompensation` (x20) term exists in that path, so
+`ejectImpulsePerSecond` (= onShootFoodVelocity x 20 = 2000) was 20x retail and
+pellets flew a twentieth of the arena. Both eject sites (ContentView and the
+Nearby multiplayer sim) now use `onShootFoodVelocity * (1 +- variation)`.
+
+### OPEN - food pellet count (two conflicting retail paths, not resolved)
+
+Both keys exist and both are read:
+
+* `setupFoodPellets` (0x10014c670) loops exactly `intForKey("foodPelletsAmount",
+  0)` times - i.e. **100** - to create the initial pellets.
+* `0x10003f728`/`0x10003f738` read `virusPerArenaAreaUnit` (2.5e-07) and
+  `foodPerArenaAreaUnit` (1.0005e-05) into `arena->[0x1a8]`/`[0x1ac]`.
+
+The port uses the density form: `floor(1.0005e-05 * side^2)` = **625** pellets on
+the 7905 offline side, and `round(2.5e-07 * side^2)` = 16 viruses. I could not
+determine which arena type `setupFoodPellets` belongs to (its selector is
+reached through a thunk whose owner class I did not resolve), so the 625 vs 100
+question is left open rather than guessed at. The virus count matches the
+density path either way.
+
+### Not yet reviewed
+
+minimap (`setupMinimap` 0x1000c6ac8, `cellsInMinimap` 0x100028e3c,
+`shouldCropMinimapFromDangerArea:` 0x1001002bc), the cell-merge path
+(`merge:with:` 0x10105fd20 turned out to be a JSON helper, not the cell merge),
+and the HUD counter/label layout.
