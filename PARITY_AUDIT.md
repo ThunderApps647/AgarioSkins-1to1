@@ -1114,3 +1114,78 @@ swallows a failed copy, so if the test runner never writes `TEST_RUNNER_AGAR_SNA
 output the guard sees an empty directory and fails with MISSING rather than with a
 diagnosis. Worth tightening, but not something I changed in this pass because it
 would alter the CI contract and the current head is already queued on it.
+### CORRECTION 6 - `arena->[0x88]` RESOLVED, and the offset I quoted was wrong
+
+The one item PARITY_AUDIT had listed as "unattributed (176 writer sites)" is now
+closed, and in closing it I found that the *offset* I had quoted in correction 4
+was wrong.
+
+**The ivar offset is `0x8c`, not `0x88`.** Re-decoding `0x1000470a0` from its raw
+word, `0xb9408e88`:
+
+```
+bits 31..22 = 1011 1001 0100  -> LDR (immediate), 32-bit, unsigned offset
+bits 21..10 = imm12 = 0x023 = 35
+scale (32-bit LDR) = 4
+offset = 35 * 4 = 140 = 0x8c
+```
+
+Capstone renders this `ldr w8, [x20, #0x8c]`; my earlier hand-decode used an
+`imm12` of `0x22` and produced `0x88`. The two instructions sit four bytes apart
+in a chain where the neighbouring writes genuinely are `0x88` (a float,
+`percentageOfCellToSquash`) and `0x8c` (an int, `splitCellColideMs`), which is
+exactly how the confusion happened - both exist, one apart, in the same bootstrap.
+
+**Both arena fields are now named**, read out of the config bootstrap:
+
+| arena offset | instruction | config key | stored as |
+|---|---|---|---|
+| `+0x88` | `str s8, [x19, #0x88]` @ `0x10003e25c` | `percentageOfCellToSquash` (`0x102300a0f`) | float |
+| `+0x8c` | `str w21, [x19, #0x8c]` @ `0x10003e310` | `splitCellColideMs` (`0x102300a28`) | int, `intValue << 2` |
+
+So `arena->[0x8c]` = `splitCellColideMs << 2` = `30 << 2` = 120.
+
+**And the split's expiry, corrected:**
+
+```
+0x10004709c  bl   0x10214ffe8                 ; the clock
+0x1000470a0  ldr  w8, [x20, #0x8c]            ; arena->[0x8c] = splitCellColideMs << 2
+0x1000470a4  movz w9, #0x4240                  ; 16960
+0x1000470a8  movk w9, #0xf, lsl #16            ; w9 = 1,000,000  (verified bit-exact)
+0x1000470ac  umaddl x8, w8, w9, x0             ; x8 = clock + (ms << 2) * 1e6
+0x1000470b4  str  x8, [x9, #0x78]              ; the absolute expiry
+```
+
+`0x52884809` = `movz w9, #0x4240, lsl #0` (imm16 = 0x4240 = 16960) and
+`0x72a001e9` = `movk w9, #0xf, lsl #16` (hw = 1, imm16 = 0x000f), so
+`w9 = 0x000f4240 = 1,000,000`. That part of correction 4 was right and is now
+proven from the instruction encoding rather than read off Capstone's operand.
+
+**The unit remains genuinely unresolvable from this bundle.** The clock at
+`0x10214ffe8` is an `objc_msgSend` trampoline (`adrp x16, #0x102ca2000; ldr x16,
+[x16, #0xe38]; br x16`) whose selector refs are load-time relocations, so the
+target method cannot be named statically. What *is* pinned:
+
+* `sameOwnerEat` (`0x10004d728`) reads `+0x78` and compares it against a fresh
+  clock read with `cmp x0, x8 ; b.le` (`0x10004d770` and `0x10004d780`) - a direct
+  same-unit comparison, so the expiry and the clock are commensurate by
+  construction.
+* `sub_100046FE8`'s first float argument is `arena->[0x1f0]` (`ldr s0, [x19,
+  #0x1f0]` at `0x100046ef8`), and it is used as `cellSize = radius *
+  timeToMergeBackMs` (`ldr s1, [x8, #0xc]; fmul s0, s1, s0` at `0x10004701c`).
+  So the child-mass fraction comes from `timeToMergeBackMs`, which is a float
+  seconds-scale field - consistent with the port's flat 30 s.
+* `30 ms / (30 << 2) = 0.250`, and `30 ms = 30,000 microseconds`, so a
+  microsecond clock would make the multiplier 250 rather than 1,000,000. The
+  binary says 1,000,000. Therefore under a microsecond clock the immunity window
+  is `120e6 us = 120 s`, not 30 ms.
+
+**What this means for the port.** `testSplitImmunityIsAbsoluteExpiryTimesOneMillion`
+pins the `1,000,000` multiplier and the clock-sum shape, both of which are correct
+and now proven from instruction encoding. It does not assert a duration, because
+the duration depends on the clock unit, which cannot be named from this bundle.
+The port's `splitImmunityTimer = 0.03 s` is the reading the key's *name*
+(`splitCellColideMs` = 30 ms) implies; the binary's arithmetic implies 120 s under
+a microsecond clock. That discrepancy is recorded rather than resolved, because
+resolving it needs a retail capture or the relocation table, neither of which is
+present.
