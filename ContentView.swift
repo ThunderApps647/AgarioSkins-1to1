@@ -3019,6 +3019,10 @@ enum LeagueBadge {
 }
 
 struct GameWorldView: View {
+    /// The user's zoom-slider multiplier, plumbed in from ContentView so the LOD
+    /// tracks the same camera the renderer uses. `zoomLevel` alone can't be
+    /// decomposed back into it, and `zoomSliderValue` lives on ContentView.
+    var customZoomMultiplier: CGFloat = 1.0
     var worldSize: CGFloat = OriginalGameplay.arenaSideLengthCGFloat
     let cellSize: CGFloat = 50
     let screenSize: CGSize
@@ -3087,7 +3091,7 @@ struct GameWorldView: View {
                              CGFloat(OriginalGameplay.baseRadius)),
             cellCount: max(playerCells.count, 1),
             viewportSize: screenSize,
-            customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9
+            customZoomMultiplier: customZoomMultiplier
         ))
         renderBox.darkMode = darkModeGrid
         renderBox.showGrid = showGrid
@@ -5017,7 +5021,8 @@ struct ContentView: View {
                         consumeAnimations: consumeAnimations,
                         activeEmoteAsset: activeEmoteAsset,
                         activeEmoteStartedAt: activeEmoteStartedAt,
-                        activeEmoteExpiresAt: activeEmoteExpiresAt
+                        activeEmoteExpiresAt: activeEmoteExpiresAt,
+                        customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9
                     )
                     .onAppear(perform: spawnInitialObjects)
                     .zIndex(0)
