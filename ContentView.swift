@@ -12800,8 +12800,13 @@ struct MinimapHUD: View {
                 HStack {
                     Spacer()
                     ZStack {
-                        MCFSFrame(name: "mcfs-gray")
-                            .opacity(0.42)
+                        // `minimapFillColor` = 0x00000040 - black at 64/255 - from
+                        // `Slice_Visual - Minimap.plist`, read by
+                        // `setupMinimapFrame` (0x1000c6d50). The port drew an
+                        // `mcfs-gray` frame at 0.42 opacity instead, which matches
+                        // no retail value.
+                        Rectangle()
+                            .fill(OriginalGameplay.MinimapPalette.fill)
                         Canvas { context, size in
                             let sectorPath = Path { p in
                                 for k in 1..<4 {
@@ -12813,7 +12818,10 @@ struct MinimapHUD: View {
                                     p.addLine(to: CGPoint(x: size.width, y: y))
                                 }
                             }
-                            context.stroke(sectorPath, with: .color(Color.white.opacity(0.18)), lineWidth: 0.75)
+                            // `minimapOutlineColor` = 0xffffff40 - white at 64/255. Retail's `createFrameGeometry`
+                            // sector lines use it; the port invented white 0.18.
+                            context.stroke(sectorPath, with: .color(OriginalGameplay.MinimapPalette.outline),
+                                           lineWidth: 0.75)
 
                             let w = max(1, worldSize)
                             for tp in teammatePositions {
@@ -12826,7 +12834,7 @@ struct MinimapHUD: View {
                             let py = min(max(playerPosition.y / w, 0), 1) * size.height
                             let dotRect = CGRect(x: px - 4.5, y: py - 4.5, width: 9, height: 9)
                             context.fill(Path(ellipseIn: dotRect), with: .color(.white))
-                            context.stroke(Path(ellipseIn: dotRect), with: .color(Color.black.opacity(0.45)), lineWidth: 1)
+                            context.stroke(Path(ellipseIn: dotRect), with: .color(.black), lineWidth: 1)
                         }
                     }
                     .frame(width: mapSide, height: mapSide)

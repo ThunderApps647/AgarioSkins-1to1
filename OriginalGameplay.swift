@@ -146,6 +146,33 @@ enum OriginalGameplay {
     /// including the same-owner merge. The f32 at 0x102769de4, read as the `fcmp`
     /// operand at 0x10004d040 (`fcmp s8, s0 ; b.le -> skip`).
     static let mergeOverlapRatioThreshold: Double = 0.01
+
+    // MARK: Minimap colours (`Slice_Visual - Minimap.plist`)
+    //
+    // Retail's minimap colours are NOT in GameConfiguration.json or ValueMap.json.
+    // They live in the bundle's `Slice_Visual - Minimap.plist`, a 5-row binary
+    // plist of the same `{key:{_value},value:{_value}}` shape the config JSON rows
+    // use, and `setupMinimapFrame` (0x1000c6d50) reads exactly these five keys -
+    // `minimapFillColor` at 0x10230585a, `Visual - Minimap` at 0x10230586b,
+    // `minimapOutlineColor` at 0x10230587c, `safeAreaOutlineColor` at
+    // 0x1023058af, `dangerAreaFillColor` at 0x1023058c4 and
+    // `dangerAreaOutlineColor` at 0x1023058d8 - the last two alongside
+    // `setupSafeArea` (0x1000c6ae8) and `setupDangerArea` (0x1000c6af0).
+    //
+    // The string format is `0xRRGGBBAA`: RGB in the high 24 bits, alpha in the
+    // low byte. `dangerAreaOutlineColor = 0xff0000ff` (opaque red) and
+    // `safeAreaOutlineColor = 0x00ff00ff` (opaque green) fix the byte order, since
+    // a fill/outline pair of (red, green) is the only reading that makes sense.
+    //
+    // The port's minimap used an invented `mcfs-gray` frame at 0.42 opacity and a
+    // white 0.18 grid, matching none of these.
+    struct MinimapPalette {
+        static let fill = Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 64.0 / 255.0)
+        static let outline = Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 64.0 / 255.0)
+        static let dangerFill = Color(red: 1.0, green: 0.0, blue: 0.0, opacity: 64.0 / 255.0)
+        static let dangerOutline = Color(red: 1.0, green: 0.0, blue: 0.0, opacity: 1.0)
+        static let safeOutline = Color(red: 0.0, green: 1.0, blue: 0.0, opacity: 1.0)
+    }
     static let maxMagnitudeFactor: Double = 1.5
     static let percentageOfCellToSquash: CGFloat = 0.4
 

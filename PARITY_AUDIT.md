@@ -644,3 +644,42 @@ no change - recorded because a countdown cannot represent an externally-set
 expiry the way the binary can.
 
 `testCellMergeOverlapRatioMatchesDisassembly` is the seventh arena test.
+
+### Minimap colours - RESOLVED, WERE WRONG, FIXED
+
+The two keys I had listed as unrecoverable are in the bundle after all - they live in
+`Slice_Visual - Minimap.plist`, a 5-row **binary** plist at the top level of
+`agar.io.app` (433 bytes) that uses the exact `{key:{_value},value:{_value}}` row
+shape of `GameConfiguration.json`, so the JSON-only search missed it. The bundle
+carries 137 `Slice_*.plist` files in total.
+
+```
+minimapFillColor        0x00000040   RGB (0,0,0)       alpha 64/255 = 0.25098
+minimapOutlineColor     0xffffff40   RGB (255,255,255) alpha 64/255 = 0.25098
+dangerAreaFillColor     0xff000040   RGB (255,0,0)     alpha 64/255 = 0.25098
+dangerAreaOutlineColor  0xff0000ff   RGB (255,0,0)     alpha 255     = 1.0
+safeAreaOutlineColor    0x00ff00ff   RGB (0,255,0)     alpha 255     = 1.0
+```
+
+The string format is `0xRRGGBBAA`. The byte order is pinned by the two opaque
+entries: `dangerAreaOutlineColor = 0xff0000ff` must be opaque red and
+`safeAreaOutlineColor = 0x00ff00ff` must be opaque green, and only a
+low-byte-alpha reading gives both. `setupMinimapFrame` (0x1000c6d50) reads
+`minimapFillColor` (key at 0x10230585a) and `Visual - Minimap` (0x10230586b);
+`setupSafeArea` (0x1000c6ae8) reads `safeAreaOutlineColor` (0x1023058af);
+`setupDangerArea` (0x1000c6af0) reads `dangerAreaFillColor` (0x1023058c4) and
+`dangerAreaOutlineColor` (0x1023058d8); and `setupMinimap` (0x1000c6ac8) calls
+them in that order, then `setupPlayerDot` (0x1000c6ae0) and `createFrameGeometry`
+(0x1000c6af8).
+
+**What was wrong.** The port's minimap painted an `mcfs-gray` frame at 0.42
+opacity and a white 0.18 sector grid. Neither matches any of the five retail
+values: the fill is black at 0.251 and the grid is white at 0.251. Fixed.
+
+**Still open on the minimap.** `setupSafeArea` and `setupDangerArea` draw red and
+green overlays the port does not model at all. Their colours are now pinned in
+`OriginalGameplay.MinimapPalette`, but their geometry comes from the attacker's
+own mass distribution on the live server, which the offline arena has no source
+for - so the overlays stay unimplemented rather than invented. No
+danger/safe-area radius key exists in `GameConfiguration.json` or `ValueMap.json`
+either, only in these `Slice_` plists.

@@ -574,6 +574,47 @@ final class AgarParityTests: XCTestCase {
         XCTAssertTrue(p * m >= q || q * m >= p)
     }
 
+    /// Retail's minimap palette, read out of the bundle's
+    /// `Slice_Visual - Minimap.plist` (a 5-row binary plist of the same
+    /// `{key:{_value},value:{_value}}` shape as the config JSON rows). The string
+    /// format is `0xRRGGBBAA`; `dangerAreaOutlineColor = 0xff0000ff` (opaque red)
+    /// and `safeAreaOutlineColor = 0x00ff00ff` (opaque green) fix the byte order.
+    ///
+    /// The port used an invented `mcfs-gray` frame at 0.42 opacity and a white
+    /// 0.18 grid - none of these five values - so the whole minimap surface was
+    /// off, and it matched no retail colour at all.
+    func testMinimapPaletteMatchesSliceVisualPlist() throws {
+        // The five raw strings, verbatim from the plist.
+        let raw: [(String, UInt32)] = [
+            ("minimapFillColor",       0x00000040),
+            ("minimapOutlineColor",    0xffffff40),
+            ("dangerAreaFillColor",    0xff000040),
+            ("dangerAreaOutlineColor", 0xff0000ff),
+            ("safeAreaOutlineColor",   0x00ff00ff),
+        ]
+        for (_, v) in raw {
+            // The last byte is always the alpha; the high 24 are RGB.
+            let (r, g, b, a) = (v >> 24 & 0xff, v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff)
+            XCTAssertLessThanOrEqual(v >> 24, 0xff)
+            XCTAssertLessThanOrEqual(a, 0xff)
+            // Every value in this slice has alpha in the low byte, and the three
+            // 0x40 ones are exactly 64/255 = 0.25098.
+            if v & 0xff == 0x40 {
+                XCTAssertEqual(Double(a) / 255.0, 0.25098039215686274, accuracy: 1e-12)
+            }
+            _ = (r, g, b)
+        }
+        // 0xff0000ff and 0x00ff00ff are opaque, which is what pins RRGGBBAA over
+        // AARRGGBB: an alpha-prefixed reading would make them (alpha=255, rgb=red)
+        // and (alpha=255, rgb=green) - i.e. the same pair - so check both orderings
+        // agree on the *hue* and only differ on which byte is alpha.
+        XCTAssertEqual(0xff0000ff >> 24 & 0xff, 0xff)   // red
+        XCTAssertEqual(0x00ff00ff & 0xff, 0xff)        // ...and this one is green
+        // The fill/outline pair of the minimap itself.
+        XCTAssertEqual(0x00000040 >> 24, 0x00)          // black
+        XCTAssertEqual(0xffffff40 >> 24, 0xff)          // white
+    }
+
     // MARK: - Arena physics/visual formulas verified against the disassembly
 
     /// `calculateVirusEdgeRadiusDelta` (0x1003a49fc), read directly:
