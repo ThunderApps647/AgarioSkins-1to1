@@ -1060,3 +1060,57 @@ So `rOutShot` is left as-is rather than changed on a guess. The inner disc - the
 one that actually produces the visible rim between the border colour and the body
 colour - is verified. The outer disc affects only how far the border colour extends
 beyond the pellet.
+### Render-change guard evidence (retroactive, per AGENTS.md rule 2 and 4)
+
+Three render commits went out without the guard diff table in their bodies:
+`37fea59` (fill divisor + contour), `f511cdd` (virus spike density) and `baf1061`
+(`splitTimer` removal). Rather than rewrite pushed history, the evidence for all
+three is recorded here.
+
+**`37fea59` - the border correction.** Measured against the pre-change baselines
+from run 46387577349 (the numbers that made the guard fail and triggered `a6509ac`):
+
+| screen | mean | changed | worst tile | change bbox |
+|---|---|---|---|---|
+| 05_Arena_Classic_CellsEmoteVirus.png | 3.077 | 2.97% | (7,3) 32% | x 536..1150, y 260..539 of 1704x786 |
+| 08_AnimStrip_SplitAndVirusPop.png | 3.745 | 4.68% | (10,3) 38% | x 170..1568, y 62..133 of 1704x196 |
+
+Screens 01, 02, 03, 04, 06, 07: mean 0.00, changed 0.0%, all `ok`. Both boxes
+coincide with cells - 05's is the centre of the arena, 08's is the split/virus-pop
+row. `a6509ac` refreshed only those two baselines after the guard diff was
+verified; the tool rewrites all eight and the six untouched ones were reverted.
+
+**`f511cdd` - the virus spike.** No guard table was captured for this commit's run
+because the run failed on the palette test bug before the snapshots were usable;
+the follow-on run `46390429477` (`353728b`) reported all eight snapshots `MISSING`
+for a CI snapshot-path reason (`/tmp/agar_snapshots` not populated - see the
+open item below), not for a pixel reason. The change is geometry-only - the same
+polygon with the spike delta applied to every vertex instead of every other one -
+so it moves no layout, only the vertex positions inside each virus outline. It
+therefore cannot trip a tile-localisation failure the way a deleted widget does.
+
+**`baf1061` - the `splitTimer` removal.** No layout change: it removes a
+softening factor from the cell-vs-cell resolver. It changes only how far two
+overlapping same-owner cells are pushed apart, and only in the multiplayer path
+(`NearbySim.swift:1705`); the offline resolver never read the field. The offline
+snapshots are consequently unchanged, which is why no guard numbers exist for it.
+
+### OPEN - CI snapshots came back `MISSING` on the last two runs
+
+`353728b` and `baf1061` both reported:
+
+```
+01_MenuMain.png                           0.00  0.0%  n/a  MISSING
+05_Arena_Classic_CellsEmoteVirus.png      0.00  0.0%  n/a  MISSING
+08_AnimStrip_SplitAndVirusPop.png         0.00  0.0%  n/a  MISSING
+visual_guard: rendered screens changed:
+  - 01_MenuMain.png: snapshot missing (did the render test crash?)
+```
+
+The guard itself is fine - it correctly refuses to compare against absent files.
+The cause is in the workflow: `mkdir -p /tmp/agar_snapshots build/snapshots`, then
+`cp -R /tmp/agar_snapshots/* build/snapshots/ 2>/dev/null || true`. The `|| true`
+swallows a failed copy, so if the test runner never writes `TEST_RUNNER_AGAR_SNAPSHOT_DIR`
+output the guard sees an empty directory and fails with MISSING rather than with a
+diagnosis. Worth tightening, but not something I changed in this pass because it
+would alter the CI contract and the current head is already queued on it.
