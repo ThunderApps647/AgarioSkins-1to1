@@ -840,3 +840,49 @@ to the `zoom` thunk - i.e. the arena's `_zoom` - otherwise returns 1.0. So the
 class has BOTH a `scale` (radius-derived, used by the fill) and a `zoom` (arena
 camera, used by the contour and by `calcCellVertexCount`). They are different
 numbers and the port now uses each where the binary does.
+
+### The minimap's two remaining paths - both closed
+
+`_multiplierSprite` is never read by code. The selector string exists exactly once
+in the whole binary, at file offset 0x2cc4f08, inside `CollectibleCounterWidget`'s
+**CCBI member-var table** - not a method list. There is no `adrp+add` site computing
+it, no `bl` site, and no ivar-offset slot for it. It exists only so the CCB reader
+can bind the node by name. Retail's show-at-zero rule therefore has no programmatic
+counterpart in this binary; whatever shows it lives in a server response or a CCBI
+timeline, neither of which the offline arena exercises. The port's `tokenCount > 0`
+hide-at-zero stands as the only defensible reading, and is now recorded as
+unresolvable-from-this-binary rather than "set programmatically and unresolved".
+
+The safe/danger overlays are gated on a live delegate. The full minimap class is
+now traced (33 methods, list header 0x2cb95d0): `setupMinimap` -> `setupMinimapFrame`,
+`setupPlayerDot`, `setupSafeArea`, `setupDangerArea`, `visit`, `createStencil`,
+`drawFrameOutline`, `drawDangerArea`, `drawDangerAreaBodyWithRadius:`,
+`drawDangerAreaDiscWithRadius:width:...`, `maybeDrawSafeArea`, `drawNextSafeArea`,
+`drawPlayerCellsInMinimap`. `maybeDrawSafeArea` (0x1000c7b78) loads ivar +0x5fc and
+branches on `-[delegate ...]` returning false - the area list comes from the server's
+attacker-mass feed, which the offline FFA does not have. Same for
+`calculatePositionForNextDangerArea` / `calculateRadiusForNextDangerArea`. So the
+overlays are genuinely inapplicable offline, not merely unimplemented, and the
+palette entries are now pinned for the day they are needed.
+
+### Minimap palette corrected - the `rev w0, w0` byte swap
+
+`setupSafeArea` (0x1000c7044) and `setupDangerArea` (0x1000c7134) both finish with
+`bl #0x1000b53a0`, which is `parseHexInt` followed by **`rev w0, w0`** - a 32-bit byte
+reversal. So the stored ARGB int is the plist string byte-swapped, not the string read
+big-endian as the earlier reading assumed:
+
+| key | plist string | stored (rev) | A | R | G | B |
+|---|---|---|---|---|---|---|
+| minimapFillColor | 0x00000040 | 0x40000000 | 64 | 0 | 0 | 0 |
+| minimapOutlineColor | 0xffffff40 | 0x40ffffff | 64 | 255 | 255 | 255 |
+| dangerAreaFillColor | 0xff000040 | 0x400000ff | 64 | 0 | 0 | **255** |
+| dangerAreaOutlineColor | 0xff0000ff | 0xff0000ff | **255** | 0 | 0 | 255 |
+| safeAreaOutlineColor | 0x00ff00ff | 0xff00ff00 | **255** | 0 | 255 | 0 |
+
+The fill/outline pair was already right - black and white at 64/255 both survive the
+swap. The danger pair was wrong twice over: it is **BLUE**, not red, and its alpha
+assignment is inverted from the earlier reading (translucent fill, opaque outline).
+`OriginalGameplay.MinimapPalette` now matches the byte-swapped table, and
+`testMinimapPaletteMatchesSliceVisualPlist` is updated to assert the swap itself
+rather than a hand-transcribed guess.

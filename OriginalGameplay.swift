@@ -167,10 +167,21 @@ enum OriginalGameplay {
     // The port's minimap used an invented `mcfs-gray` frame at 0.42 opacity and a
     // white 0.18 grid, matching none of these.
     struct MinimapPalette {
+        // `setupSafeArea` (0x1000c7044) and `setupMinimapFrame` (0x1000c6d50) both end
+        // in `bl #0x1000b53a0`, which is `parseHexInt` then **`rev w0, w0`** - a
+        // 32-bit byte reversal. So the stored ARGB int is the plist string byte-swapped,
+        // not the string read big-endian:
+        //   0x00000040 -> 0x40000000  A=0x40 R=0    G=0    B=0
+        //   0xffffff40 -> 0x40ffffff  A=0x40 R=0xff G=0xff B=0xff
+        //   0xff000040 -> 0x400000ff  A=0x40 R=0    G=0    B=0xff   <-- BLUE, not red
+        //   0xff0000ff -> 0xff0000ff  A=0xff R=0    G=0    B=0xff   <-- opaque blue
+        //   0x00ff00ff -> 0xff00ff00  A=0xff R=0    G=0xff B=0x00   <-- opaque green
+        // The fill/outline pair was already right; the danger pair was not - it is
+        // BLUE, and its outline is opaque while its fill is translucent.
         static let fill = Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 64.0 / 255.0)
         static let outline = Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 64.0 / 255.0)
-        static let dangerFill = Color(red: 1.0, green: 0.0, blue: 0.0, opacity: 64.0 / 255.0)
-        static let dangerOutline = Color(red: 1.0, green: 0.0, blue: 0.0, opacity: 1.0)
+        static let dangerFill = Color(red: 0.0, green: 0.0, blue: 1.0, opacity: 64.0 / 255.0)
+        static let dangerOutline = Color(red: 0.0, green: 0.0, blue: 1.0, opacity: 1.0)
         static let safeOutline = Color(red: 0.0, green: 1.0, blue: 0.0, opacity: 1.0)
     }
     static let maxMagnitudeFactor: Double = 1.5
