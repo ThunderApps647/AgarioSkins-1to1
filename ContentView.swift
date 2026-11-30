@@ -10844,15 +10844,28 @@ struct ContentView: View {
                 //                    heading(+0x24) x speed(+0x18) x timeFactor every
                 //                    tick - it never re-derives the direction
                 //   input handler   rewrites +0x24 only when the aim moves
+                //   0x10004709c     writes new->[0x78] = clock() + arena->[0x88] * 1_000_000
+                //                    - the ONLY timer the split writes, and an ABSOLUTE
+                //                    expiry, not a countdown
                 //
                 // So a split piece flies on the split angle until you steer, and the
                 // only thing that separates it from the parent is that the parent keeps
                 // its own heading. There is no burst, no decay and no timer: `velocity`
                 // and `launchTimer` were a stand-in with no counterpart in the binary.
+                //
+                // The port was setting THREE timers on a split piece where retail sets
+                // one. `mergeTimer` is the `+0x78` analogue and is correct. The
+                // `splitTimer: 1.0` that also went out had no counterpart at all, and its
+                // only effect was to soften the cell-vs-cell resolver for a full second
+                // (`resolutionForce = 1 - splitTimer * 0.95`, NearbySim.swift:1706), i.e.
+                // two freshly split pieces pushed each other apart at 5% force and so
+                // stayed overlapped and reading as "one cell". That is the reported
+                // "splitting is still off". Removed - the ctor default of 0 leaves the
+                // resolver at full force, as retail's is.
                 var newCell = PlayerCell(
                     ownerID: cells[index].ownerID,
                     position: spawnPos, mass: newMass, targetMass: newMass,
-                    mergeTimer: dynamicMergeTime, canMerge: false, splitTimer: 1.0, color: cells[index].color,
+                    mergeTimer: dynamicMergeTime, canMerge: false, color: cells[index].color,
                     name: cells[index].name, skinName: cells[index].skinName, isBot: cells[index].isBot,
                     isFeedBot: cells[index].isFeedBot, aiSkillTier: cells[index].aiSkillTier
                 )
@@ -11197,8 +11210,12 @@ struct ContentView: View {
                     // split (with w2 = 1 for the uniform random angle), so eatVirus children
                     // get the same launch: the standard cell speed at their own radius along
                     // their own angle. Same rule as the player split - `sub_10004615c` leaves
-                    // `+0x38` NULL so the integrator adds no impulse, and the steering step is
-                    // suppressed while the launch is live.
+                    // `+0x38` NULL so the integrator adds no impulse.
+                    //
+                    // `sub_100046FE8` writes `new->[0x78] = clock + arena->[0x88] * 1_000_000`
+                    // and NOTHING else timer-shaped, so `mergeTimer` is the only timer this
+                    // site should set. The `splitTimer: 1.0` the port also passed had no
+                    // counterpart and softened cell-vs-cell resolution for a second.
                     let virusPopSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(childRadius)))
                     var newCell = PlayerCell(
                         ownerID: botCells[action.cellIndex].ownerID,
@@ -11209,7 +11226,6 @@ struct ContentView: View {
                                          height: launch.height * virusPopSpeed),
                         mergeTimer: 30.0,
                         canMerge: false,
-                        splitTimer: 1.0,
                         color: botCells[action.cellIndex].color,
                         name: botCells[action.cellIndex].name,
                         skinName: botCells[action.cellIndex].skinName,
@@ -11254,6 +11270,10 @@ struct ContentView: View {
                     let launch = direction
                     // Same retail launch rule as the player split and the bot pop:
                     // standard cell speed at the child's radius along its own angle.
+                    // `sub_100046FE8` writes only `new->[0x78]` (the absolute merge
+                    // expiry), so `mergeTimer` is the only timer this site sets - the
+                    // `splitTimer: 1.0` the port also passed had no counterpart and
+                    // softened collision resolution for a second.
                     let popLaunchSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(childRadius)))
                     var newCell = PlayerCell(
                         ownerID: playerCells[action.cellIndex].ownerID,
@@ -11265,7 +11285,6 @@ struct ContentView: View {
                         heading: launch,
                         mergeTimer: 30.0,
                         canMerge: false,
-                        splitTimer: 1.0,
                         color: playerCells[action.cellIndex].color,
                         name: playerCells[action.cellIndex].name,
                         skinName: playerCells[action.cellIndex].skinName

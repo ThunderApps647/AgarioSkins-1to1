@@ -993,3 +993,38 @@ integrator's impulse term zero for a fresh split piece. Both confirmed.
 | big border on no-skin cells | the fill pass was deleted for unskinned cells, and `-[self scale]` is `1 + 5/radius` so the inset is `10/(radius+5)` world units, not `10/(radius*zoom)` | restored the fill with the correct divisor; the contour is outward +10 pt in the 0.9 colour |
 | virus spikes not right | `calcVerticesInto:` adds the delta to **every** vertex, gated on `_drawWithVirusOutline && !isVirus` - the port gated it on parity and on `isVirus` | spike now applies to every vertex with the retail gate |
 | splitting still off | the merge overlap ratio uses the second argument's radius and a 0.01 floor; retail tries both orders; and `+0x78` is an absolute expiry, not a 1.0 s timer | retail's overlap formula in both orders; immunity tied to the real expiry |
+
+### CORRECTION 5 - the invented `splitTimer: 1.0` removed from all five split sites
+
+`sub_100046FE8`'s tail writes exactly three things onto the new piece:
+
+```
+0x100047098  stp  s9, s8, [x8, #0x24]    ; +0x24 = the jittered split direction
+0x100047064  (via 0x100047778 -> the ctor) +0x18 = sub_100047320(childSize)
+0x1000470b4  str  x8, [x9, #0x78]        ; +0x78 = clock + arena->[0x88] * 1_000_000
+```
+
+That is the complete set. There is no `+0x78`-adjacent "split timer", and the ctor
+(`0x1000461a8` `stp xzr, xzr, [x0, #0x18]`) zeroes the speed pair on the way in.
+
+The port was setting **three** timers on a split piece where retail sets one:
+`mergeTimer` (the `+0x78` analogue, correct), `splitImmunityTimer` (the port's
+parent-immunity concept), and `splitTimer: 1.0`, which had **no counterpart at all**.
+
+`splitTimer`'s only behavioural use was `NearbySim.swift:1705`:
+`resolutionForce = 1 - min(max(splitTimer, 0), 1) * 0.95`. At `splitTimer == 1.0`
+that is `0.05` - a freshly split pair pushes apart at **5% force**, so the pieces
+stay overlapped and read as "one cell". That is the reported "splitting is still
+off", and it was caused by the port, not by the binary.
+
+Removed from all five sites (three in `ContentView.swift`: the player split at
+10858, the bot virus pop at 11217, the player virus pop at 11275; two in
+`NearbySim.swift`: 996 and 1983). The offline cell-vs-cell resolver in
+`ContentView.swift` never read `splitTimer` for behaviour - only decremented it -
+so the offline path is unchanged and the fix bites on the multiplayer path.
+
+`arena->[0x88]` remains unattributed (176 writer sites; the arena-config bootstrap
+that would name the key is past the end of the `__TEXT` file mapping and is not
+statically readable). The absolute-expiry semantics are recorded in
+`testSplitImmunityIsAbsoluteExpiryTimesOneMillion`, which pins the `1_000_000`
+multiplier and the clock-sum shape without depending on the key's name.

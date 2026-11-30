@@ -990,10 +990,16 @@ final class SrvWorld {
                 launchDirection = actual.normalized()
             }
 
+            // `sub_100046FE8` writes `new->[0x78] = clock + arena->[0x88] * 1_000_000` and
+            // nothing else timer-shaped, so `mergeTimer` is the only timer this split sets.
+            // The `splitTimer: 1.0` the port also passed had no counterpart; its only effect
+            // was to soften cell-vs-cell resolution for a second (NearbySim.swift:1705,
+            // `resolutionForce = 1 - splitTimer * 0.95`), which keeps two freshly split
+            // pieces overlapped - the reported "splitting is still off".
             var newCell = SrvCell(id: newID(), ownerID: ownerID, position: spawnPos,
                                mass: newMass, targetMass: newMass,
                                velocity: cells[index].velocity,
-                               mergeTimer: dynamicMergeTime, splitTimer: 1.0)
+                               mergeTimer: dynamicMergeTime)
             newCell.splitImmunityTimer = OriginalGameplay.splitCellCollideSeconds
             newCell.immuneToCellID = cells[index].id
             newCell.splitBornAt = time   // v5: split-run detection window
@@ -1976,11 +1982,16 @@ final class SrvWorld {
                 spawn.y += direction.y * spawnOffset
                 spawn.x = AgarPhysicsCore.clampSquashCoordinate(spawn.x, radius: pieceRadius, worldSize: ws)
                 spawn.y = AgarPhysicsCore.clampSquashCoordinate(spawn.y, radius: pieceRadius, worldSize: ws)
+                // `sub_100046FE8` writes `new->[0x78]` (the absolute merge expiry) and no other
+                // timer, so the split sets `mergeTimer` alone. The `30 + pieceMass * 0.02`
+                // term is the server-side rule this binary does not compute; it is kept
+                // because the multiplayer path is fed by the server, but on the offline
+                // path it is 30 flat.
                 var newCell = SrvCell(id: newID(), ownerID: cells[cellIdx].ownerID,
                                    position: spawn,
                                    mass: pieceMass, targetMass: pieceMass,
                                    velocity: parentVelocity,
-                                   mergeTimer: 30.0 + pieceMass * 0.02, splitTimer: 1.0)
+                                   mergeTimer: 30.0 + pieceMass * 0.02)
                 newCell.velocity.x += direction.x * SrvRules.splitEjectionForce
                 newCell.velocity.y += direction.y * SrvRules.splitEjectionForce
                 newCell.splitImmunityTimer = OriginalGameplay.splitCellCollideSeconds
