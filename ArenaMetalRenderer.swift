@@ -1056,21 +1056,30 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // with the virus exactly as retail's does. Setting it to 0 (which a
                 // previous pass did, reading the party-only ring as the whole story)
                 // removed the darker border entirely and left a flat green disc.
-                let borderOff: Float = rW * 0.02 + 5.0
+                // Retail virus geometry, read off the call chain:
+                //   drawCustom (0x1003a4654)
+                //     -> calculateVirusEdgeRadiusDelta (0x1003a49fc): delta = radius * mult + 5,
+                //        stored in `_currentVirusEdgeRadiusDelta` (+0x04d0)
+                //     -> calcVerticesInto: (0x1003a4900): outVertex[i] = unitVertex[i] *
+                //        (radius[i] + (i even && virusFlag ? delta : 0))
+                //        -- so the spike height is delta on EVEN vertices only, which is
+                //        what `appendDeformedFan`'s `virusSpikeDeltaWorld` already does
+                //     -> drawSoftBodyCellWithVertices:scale: (0x1003a4e70): radius 100 > 18,
+                //        so it tail-calls drawOutlineWithVertices:scale: (0x1003a5064)
+                //     -> drawOutlineWithVertices flat branch (0x1003a5200): ONE pass at
+                //        the full radius with every `_color4b` channel x 0.9
+                // drawFillingWithVertices is NOT called - it is `_isVeteranLocked`-only -
+                // so there is no inset core under the spikes either. The port drew three
+                // discs (offset contour, body, inset core); the inset core is deleted
+                // outright and the contour keeps a zero uniform offset, so the silhouette
+                // is the spiked polygon itself rather than a uniformly fatter copy.
+                let borderOff: Float = 0.0
                 let bodyOff: Float = 0.0
-                // drawFillingWithVertices (0x1003a528c) insets every non-local fill by
-                // 10 screen points, viruses included.
-                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, rW * ptZoom))
                 if v.deformedVertices.count >= 8 {
-                    // calculateVirusEdgeRadiusDelta stores r*0.02 + 5; drawOutlineWithVertices
-                    // then draws (r+10)/r and (r+5)/r, and drawFillingWithVertices adds the
-                    // opaque (r-10)/r core from the same spiked vertices.
                     appendDeformedFan(cx: sx, cy: sy, verts: v.deformedVertices, zoomPx: zoomPx,
                                       radiusOffsetWorld: borderOff, isVirus: true, virusSpikeDeltaWorld: spikeDelta, color: borderColVirus)
                     appendDeformedFan(cx: sx, cy: sy, verts: v.deformedVertices, zoomPx: zoomPx,
                                       radiusOffsetWorld: bodyOff, isVirus: true, virusSpikeDeltaWorld: spikeDelta, color: fillColVirus)
-                    appendScaledVirusFan(cx: sx, cy: sy, verts: v.deformedVertices, zoomPx: zoomPx,
-                                         scale: innerScale, spikeDeltaWorld: spikeDelta, color: fillColVirus)
                 } else {
                     // calcCellVertexCount (0x1003a590c): the count is
                     // `clamp(minimumNumberOfPoints, 1000, even(floor(radius * zoom)))`.
@@ -1094,8 +1103,6 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                                    radiusOffsetWorld: borderOff, spikeDeltaWorld: spikeDelta, color: borderColVirus)
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
                                    radiusOffsetWorld: bodyOff, spikeDeltaWorld: spikeDelta, color: fillColVirus)
-                    appendVirusFan(cx: sx, cy: sy, radiusWorld: rW * innerScale, zoomPx: zoomPx, pointCount: vCount,
-                                   radiusOffsetWorld: 0, spikeDeltaWorld: spikeDelta * innerScale, color: fillColVirus)
                 }
                 flushSolid(enc: enc, viewportSize: vpPx)
 
@@ -1124,9 +1131,24 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // is what `showPartyBorder` gates. Painting them here as well stacked a
                 // third disc under every unskinned cell and read as a border twice its
                 // retail width.
+                // drawSoftBodyCellWithVertices:scale: (0x1003a4e70) is the entire body pass for
+                // an unskinned cell. It branches on the radius once:
+                //   radius <= 18  -> ONE pass at the FULL radius in `_color4b`
+                //                    (slot 0x103194dcc, no scaling of the channels)
+                //   radius >  18  -> drawOutlineWithVertices:scale:, which for a
+                //                    non-party, non-solo cell takes the flat branch at
+                //                    0x1003a5200: ONE pass at the FULL radius with every
+                //                    `_color4b` channel multiplied by 0.9
+                //                    (0x1027674b4 = 0.8999999761581421)
+                // `isSmall` is that same 18.0 threshold, and `PlayerCell.borderColor`
+                // is already body.darker(ratio: 0.9), so the two branches below are the
+                // two retail passes. There is deliberately no second disc: retail's
+                // fill pass only runs under `_isVeteranLocked`.
                 let borderOff: Float = 0.0
-                // (r - 10)/r for the non-local fill, with the 10 in points.
-                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius * ptZoom))
+                // Not modelled: retail's fill pass only runs under `_isVeteranLocked`,
+                // which marks a veteran-locked skin the port has no state for. Kept as
+                // a named constant so the gate above reads as the retail condition.
+                let showVeteranFill = false
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1163,27 +1185,9 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - partyBand / max(0.01, ptZoom) * spawn) * zoomPx),
                                       count: segCount, color: innerCol)
                     }
-                    // A party cell without a skin still gets its drawFillingWithVertices fill; with
-                    // a skin the original skips the fill pass and the skin covers the
-                    // party disc. Same retail rule as the non-party path: the local
-                    // player's own cell gets the 0xC0C0C0 wash over the full radius,
-                    // a teammate cell gets (r - 10)/r in its own colour.
-                    if skinTex == nil {
-                        let partyLocal = isLocal
-                        let partyFill = partyLocal
-                            ? SIMD4<Float>(0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, fillSIMD.w * 0.75)
-                            : fillSIMD
-                        let partyScale: Float = partyLocal ? 1.0 : innerScale
-                        if c.deformedVertices.count >= 8 {
-                            let pv = partyScale >= 0.999 ? c.deformedVertices
-                                : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(partyScale))
-                            appendScaledFan(cx: sx, cy: sy, verts: pv, zoomPx: zoomPx,
-                                            scale: spawn, color: partyFill)
-                        } else {
-                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * partyScale * spawn * zoomPx),
-                                          count: segCount, color: partyFill)
-                        }
-                    }
+                    // Party cells get the two-pass ring above and then, like every other cell,
+                    // only the veteran fill pass - which is off. There is no inset disc
+                    // under a party ring either.
                     flushSolid(enc: enc, viewportSize: vpPx)
                 } else {
                     if isSmall {
@@ -1249,31 +1253,28 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     }
                 }
 
-                // drawFillingWithVertices (0x1003a528c):
-                //   * player-owned cells draw 0xC0C0C0 at the FULL radius with
-                //     alpha*0.75 (after the skin, so it is a translucent wash);
-                //   * other unskinned cells draw the opaque (r-10)/r disc in their
-                //     own colour.
-                // Skinned non-player cells return before this pass in the client.
-                if skinTex == nil {
-                    // drawFillingWithVertices (0x1003a528c) branches on
-                    // `_isVeteranLocked` (ivar +0x03d5), NOT on "is the local player".
-                    // That ivar marks a veteran-locked skin, which the port does not
-                    // model, so every cell - including the player's own - takes the
-                    // else branch: the fill at `1 - 10/(radius * zoom)` in the cell's
-                    // own colour. Gating the 0xC0C0C0 grey wash on `isLocal` instead
-                    // painted the player's entire unskinned cell flat grey, which is
-                    // the "no skin on my cells appears as one weird colour" report.
-                    let fillColor = fillSIMD
-                    let fillScale: Float = innerScale
+                // drawFillingWithVertices (0x1003a528c) is reached ONLY through the
+                // `_isVeteranLocked` branch of drawCustom (0x1003a4654): at
+                // 0x1003a4810 drawCustom loads ivar +0x03d5 and `cbz`s to
+                // 0x1003a4830 when it is clear, which skips the fill call entirely.
+                // So an unskinned, non-veteran cell is drawn by exactly ONE pass -
+                // the body pass - and there is no inset disc to leave a rim behind.
+                //
+                // The port was painting that inset disc under every unskinned cell,
+                // which is a 10-screen-point ring of darker colour retail never draws.
+                // That is the "big border on no-skin cells" report, and it is now gone.
+                //
+                // `_isVeteranLocked` marks a veteran-locked skin; the port does not
+                // model it, so the fill pass (0xC0C0C0 wash over the full radius at
+                // alpha*0.75, per the disassembly) stays off for every cell.
+                if showVeteranFill {
                     if c.deformedVertices.count >= 8 {
-                        let fillVerts = fillScale >= 0.999
-                            ? c.deformedVertices
-                            : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(fillScale))
-                        appendScaledFan(cx: sx, cy: sy, verts: fillVerts,
-                                        zoomPx: zoomPx, scale: 1.0, color: fillColor)
+                        appendScaledFan(cx: sx, cy: sy, verts: c.deformedVertices,
+                                        zoomPx: zoomPx, scale: 1.0,
+                                        color: SIMD4<Float>(0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, fillSIMD.w * 0.75))
                     } else {
-                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * fillScale * zoomPx), count: segCount, color: fillColor)
+                        appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * zoomPx), count: segCount,
+                                      color: SIMD4<Float>(0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, fillSIMD.w * 0.75))
                     }
                     flushSolid(enc: enc, viewportSize: vpPx)
                 }

@@ -2486,10 +2486,17 @@ struct PlayerCell: Identifiable {
     var massToAbsorb: CGFloat = 0
     
     var velocity: CGSize = .zero
-    /// Seconds of split launch left; see `OriginalGameplay.splitLaunchSeconds`. While
-    /// > 0 the movement loop suppresses the steering step, because `velocity` is
-    /// already carrying the piece at retail's launch speed and the two must not stack.
-    var launchTimer: CGFloat = 0
+    /// Persistent movement heading, retail's `AgarCell::+0x24`.
+    ///
+    /// The integrator at 0x10004c7e4 moves a cell on
+    /// `direction(+0x24) * speed(+0x18)` every tick - it never re-derives the
+    /// direction from input. `sub_100046FE8` (the split) writes the new piece's
+    /// `+0x24` to the requested split angle, and the ctor (0x10004615c) leaves
+    /// `+0x38` (the impulse object) NULL, so the only thing that changes a cell's
+    /// heading after a split is the input handler - which only writes when the aim
+    /// actually moves. That is why a split piece flies on the split angle until you
+    /// steer, and why the port's `velocity`-carried launch was the wrong mechanism.
+    var heading: CGSize = .zero
     var aiMovementDirection: CGSize = .zero
     
     var mergeTimer: TimeInterval = 30
@@ -10662,31 +10669,31 @@ struct ContentView: View {
             }
 
             let dirMag = hypot(dirX, dirY)
-            // Split launch. Retail's `sub_100046FE8` writes `+0x18 = speed(childRadius)`
-            // (no `+0x38` impulse), and the movement integrator at 0x10004c7e4 then moves
-            // the piece on `direction(+0x24) x speed(+0x18)`. The Swift re-derives its
-            // direction from the cursor every frame, so with `velocity = 0` the two
-            // halves converge and the split reads as nothing happening; with `velocity`
-            // carrying the launch AND steering also running, the two sum to double
-            // retail's speed. The gate: carry the launch at retail's magnitude and
-            // suppress steering only while it is live, so they cannot stack.
-            //
-            // The previous gate was `velocity != 0`, which never expired while the cell
-            // kept moving - so every split piece stayed unsteerable and the parent
-            // crawled. `launchTimer` is what actually retires the launch.
-            var launchActive = playerCells[i].velocity.width != 0 || playerCells[i].velocity.height != 0
-            if launchActive {
-                if playerCells[i].launchTimer > 0 {
-                    playerCells[i].launchTimer -= dt
-                } else {
-                    launchActive = false
+            // Retail's integrator (0x10004c7e4) moves a cell on
+            // `heading(+0x24) * speed(+0x18) * timeFactor`, and `+0x24` is only
+            // rewritten by the input handler when the aim actually changes. So the
+            // cell carries a persistent heading rather than a decaying velocity:
+            //   * a freshly split piece keeps the split angle (which `executeSplit`
+            //     writes straight from `sub_100046FE8`'s semantics) until the aim
+            //     moves further than the split's own +/-0.2 rad jitter
+            //   * there is no impulse term at all - the ctor (0x10004615c) leaves
+            //     `+0x38` NULL and the integrator contributes zero for it
+            // The old `velocity`-plus-decay-plus-timer launch had no counterpart in
+            // the binary: it either never expired (pieces went unsteerable) or, once
+            // timed, cut the piece's heading off mid-flight while the parent kept
+            // steering, which is the "two cells right next to each other" report.
+            let aim = CGSize(width: dirX, height: dirY)
+            let aimUnit = aim.normalized()
+            if aimUnit != .zero {
+                let current = playerCells[i].heading
+                if current == .zero
+                    || acos(min(1.0, max(-1.0, aimUnit.width * current.width + aimUnit.height * current.height)))
+                        > CGFloat(OriginalGameplay.splitDirectionAngleVariation) + 0.05 {
+                    playerCells[i].heading = aimUnit
                 }
             }
-            if !launchActive {
-                playerCells[i].velocity = .zero
-                playerCells[i].launchTimer = 0
-            }
-            if dirMag > 0.0001 && !launchActive {
+            let moveDir = playerCells[i].heading != .zero ? playerCells[i].heading : aimUnit
+            if moveDir != .zero {
                 let k: CGFloat
                 var step: CGFloat
                 if isStopped {
@@ -10696,19 +10703,8 @@ struct ContentView: View {
                     k = min(1.0, (reach.inputDist * dirMag) / solidRadius)
                     step = playerCells[i].cachedMovementSpeed * k * dt
                 }
-                playerCells[i].position.x += (dirX / dirMag) * step
-                playerCells[i].position.y += (dirY / dirMag) * step
-            }
-
-            playerCells[i].position.x += playerCells[i].velocity.width * dt
-            playerCells[i].position.y += playerCells[i].velocity.height * dt
-
-            let impulseDecay = OriginalGameplay.impulseDecay(dt: dt)
-            playerCells[i].velocity.width *= impulseDecay
-            playerCells[i].velocity.height *= impulseDecay
-            let stopSpeed = CGFloat(OriginalGameplay.minVelocityToMove * OriginalGameplay.baseVelocityCompensation)
-            if abs(playerCells[i].velocity.width) < stopSpeed && abs(playerCells[i].velocity.height) < stopSpeed {
-                playerCells[i].velocity = .zero
+                playerCells[i].position.x += moveDir.width * step
+                playerCells[i].position.y += moveDir.height * step
             }
             if playerCells[i].splitTimer > 0 {
                 playerCells[i].splitTimer -= dt
@@ -10804,62 +10800,30 @@ struct ContentView: View {
                     worldSize: worldSize
                 )
                 let spawnPos = split.child
-                // The parent never moves and the launch direction is never
-                // redirected: the server places the piece and keeps the requested
-                // heading even when arena bounds clamp the spawn point. Re-aiming
-                // along parent->child made border splits fire backwards.
-
-                // `sub_100046FE8` gives the new piece no boost impulse. It stores
-                // `*(newCell + 0x18) = sub_100047320(arena, &child, childSize)`, which
-                // emulated against the retail binary (`Build/emulate_split_launch.py`)
-                // is exactly `velocityMultiplier * pow(childRadius, inputFactorPow)` -
-                // the standard cell speed at the new radius, i.e. `speed(forRadius:)`.
-                // The parent only shrinks; the pieces separate because each of them
-                // steers at its own speed.
-                // `sub_10004615c` (the AgaroCell ctor) initialises the cell it returns with
-                // `+0x38 = NULL` (the movement impulse object) and `+0x18 = 0`, and
-                // `sub_100046FE8` then writes only `+0x18 = sub_100047320(...)` - the
-                // velocity function - leaving `+0x38` NULL. The movement integrator at
-                // `0x10004c7e4` reads `+0x38` and, when it is NULL (`cbz x9 -> movi d2, 0`),
-                // contributes zero. So a split child's motion is exactly
-                // `direction(+0x24) x speed(+0x18)` with **no impulse term at all**.
+                // Retail's split, read off the binary end to end:
+                //   sub_100046FE8   writes new->[0x18] = sub_100047320(childSize)
+                //                    (the speed function, no impulse) and
+                //                    new->[0x24] = the jittered split angle
+                //   sub_10004615c   (the ctor) sets new->[0x38] = NULL, so the
+                //                    integrator at 0x10004c7e4 contributes zero for
+                //                    the impulse term
+                //   0x10004c7e4     moves the cell on
+                //                    heading(+0x24) x speed(+0x18) x timeFactor every
+                //                    tick - it never re-derives the direction
+                //   input handler   rewrites +0x24 only when the aim moves
                 //
-                // Retail carries that direction on the cell for the whole merge timer, which is
-                // what makes the pieces fly apart. The Swift's player cells re-derive their
-                // direction from the cursor every frame, so with no impulse the two halves
-                // simply converge and the split reads as "barely does anything".
-                //
-                // `velocity` is the only persistent-direction mechanism the Swift has, so it
-                // carries the launch at exactly retail's magnitude; the steering step in the
-                // movement loop is suppressed while an impulse is live, so the two terms do
-                // not add up to double retail's speed.
-                // Retail's split ejection is `onSplitVelocity` (GameConfiguration.json = 100)
-// normalised by `baseVelocityCompensation` (20) = 2000 world units/second,
-// jittered by `spawnFoodVelocityVariation` (+/-20%) exactly as the virus-pop
-// // path below already does. The virus-pop launch at line 10312 uses precisely
-                // this expression; the player split was using `speed(forRadius:)`
-                // instead, which is the *steering* speed at the child's radius (456 for
-                // a mass-5 piece) - 4.4x too slow, so the pieces drifted apart by
-                // ~110 units (2.5 radii) and read as "two cells right next to each
-                // other". `sub_100047320`'s emulated return (`AgarSplitLaunchVectors`
-                // `binaryRaw` = velocityMultiplier * pow(childRadius, inputFactorPow))
-                // is the cell's sustained `+0x18` speed, not the burst.
-                let launchSpeed = CGFloat(OriginalGameplay.splitImpulsePerSecond)
-                    * CGFloat.random(in: (1.0 - OriginalGameplay.spawnFoodVelocityVariation)...(1.0 + OriginalGameplay.spawnFoodVelocityVariation))
-                let launchVelocity = CGSize(
-                    width: launchDirection.width * launchSpeed,
-                    height: launchDirection.height * launchSpeed)
+                // So a split piece flies on the split angle until you steer, and the
+                // only thing that separates it from the parent is that the parent keeps
+                // its own heading. There is no burst, no decay and no timer: `velocity`
+                // and `launchTimer` were a stand-in with no counterpart in the binary.
                 var newCell = PlayerCell(
                     ownerID: cells[index].ownerID,
-                    position: spawnPos, mass: newMass, targetMass: newMass, velocity: launchVelocity,
+                    position: spawnPos, mass: newMass, targetMass: newMass,
                     mergeTimer: dynamicMergeTime, canMerge: false, splitTimer: 1.0, color: cells[index].color,
                     name: cells[index].name, skinName: cells[index].skinName, isBot: cells[index].isBot,
                     isFeedBot: cells[index].isFeedBot, aiSkillTier: cells[index].aiSkillTier
                 )
-                // The launch lives for a fixed window and then hands control back to the
-                // steering step. `velocity` alone cannot carry that state: it is also the
-                // thing the movement loop tests to decide whether steering is suppressed.
-                newCell.launchTimer = OriginalGameplay.splitLaunchSeconds
+                newCell.heading = launchDirection
                 newCell.splitImmunityTimer = OriginalGameplay.splitCellCollideSeconds
                 newCell.immuneToCellID = cells[index].id
                 // Font lineage: ONLY the new piece coming out of an at/above-threshold
@@ -11257,6 +11221,7 @@ struct ContentView: View {
                         targetMass: childMass,
                         velocity: CGSize(width: launch.width * popLaunchSpeed,
                                          height: launch.height * popLaunchSpeed),
+                        heading: launch,
                         mergeTimer: 30.0,
                         canMerge: false,
                         splitTimer: 1.0,
