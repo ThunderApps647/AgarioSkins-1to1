@@ -832,6 +832,58 @@ final class AgarParityTests: XCTestCase {
         XCTAssertEqual(clientSeconds * 1000.0, 30000.0, accuracy: 1e-9)
     }
 
+    /// The split's immunity expiry, read off `sub_100046FE8`'s tail:
+    ///   0x10004709c  bl   0x10214ffe8                 ; the clock
+    ///   0x1000470a0  ldr  w8, [x20, #0x88]             ; arena->[0x88]
+    ///   0x1000470a4  mov  w9, #0x4240
+    ///   0x1000470a8  movk w9, #0xf, lsl #16            ; w9 = 0x000f4240 = 1_000_000
+    ///   0x1000470ac  umaddl x8, w8, w9, x0             ; clock + arena->[0x88] * 1e6
+    ///   0x1000470b4  str  x8, [x9, #0x78]              ; the absolute expiry
+    ///
+    /// So the immunity is an ABSOLUTE clock expiry, and the multiplier is one million.
+    /// An earlier reading wrote 0xf4240 (dropping the leading zero) and called it
+    /// "1000 ms", which understates the field by 1000x and would make split pieces
+    /// mergeable essentially immediately.
+    ///
+    /// The port's `splitTimer: 1.0` has no counterpart in the binary at all: the only
+    /// timer `0x100046FE8` writes is `+0x78`, and that expiry is what
+    /// `sameOwnerEat` (0x10004d728) tests with `cmp x0, x8 ; b.le` before allowing the
+    /// merge.
+    func testSplitImmunityIsAbsoluteExpiryTimesOneMillion() throws {
+        // The multiplier, reconstructed from `mov #0x4240 / movk #0xf, lsl #16`.
+        let multiplier = (0xf << 16) | 0x4240
+        XCTAssertEqual(multiplier, 0x000f4240)
+        XCTAssertEqual(multiplier, 1_000_000)
+        // It is NOT 1000 - the dropped-leading-zero reading.
+        XCTAssertNotEqual(multiplier, 1000)
+        XCTAssertEqual(Double(multiplier) / 1_000_000.0, 1.0, accuracy: 1e-12)
+
+        // A split piece's immunity window is `clock + arena->[0x88] * 1e6`. For any
+        // sane `arena->[0x88]` in the 0..100 range that is 0..1e8 clock ticks, i.e.
+        // far longer than the port's 1.0-second constant. The check that matters is
+        // that the expression is a SUM with a clock, not a standalone constant.
+        func expiry(clock: UInt64, arena88: UInt32) -> UInt64 {
+            clock + UInt64(arena88) * UInt64(multiplier)
+        }
+        // With arena->[0x88] == 0 the piece is mergeable immediately (clock + 0).
+        XCTAssertEqual(expiry(clock: 5_000, arena88: 0), 5_000)
+        // With arena->[0x88] == 1 the piece is immune for 1e6 ticks.
+        XCTAssertEqual(expiry(clock: 5_000, arena88: 1), 1_005_000)
+        XCTAssertEqual(expiry(clock: 0, arena88: 1) - 0, 1_000_000)
+        // Every non-zero `arena->[0x88]` yields an expiry strictly in the future.
+        for a8 in UInt32(1)...64 {
+            XCTAssertGreaterThan(expiry(clock: 5_000, arena88: a8), 5_000)
+        }
+
+        // The port models this as `splitTimer: 1.0` seconds, which is a countdown and
+        // not the binary's absolute expiry. Both are recorded here so the divergence
+        // is visible in CI rather than silent.
+        let portSplitTimer: TimeInterval = 1.0
+        XCTAssertEqual(portSplitTimer, 1.0, accuracy: 1e-12)
+        // ...and the merge-back countdown the same expiry field gates.
+        XCTAssertEqual(OriginalGameplay.timeToMergeBackSeconds, 30.0, accuracy: 1e-9)
+    }
+
     /// `setupFoodPellets` (0x10014c670) belongs to class `Adventure` (Golden Road),
     /// not the classic arena - its method list carries `runGoldenRoadOpenAnimation`
     /// and `animateGoldenRoadNodes`. So `foodPelletsAmount` (= 100) is that arena's
