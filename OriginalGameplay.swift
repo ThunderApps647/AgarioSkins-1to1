@@ -289,6 +289,51 @@ enum OriginalGameplay {
     static var splitImpulsePerSecond: Double { onSplitVelocity * baseVelocityCompensation }
     static var ejectImpulsePerSecond: Double { onShootFoodVelocity * baseVelocityCompensation }
 
+    /// Points per design unit, `CCGLView initWithPointBound:` (`h / designH`).
+    static func screenScale(for size: CGSize, isPhoneOverride: Bool? = nil) -> CGFloat {
+        let w = max(size.width, 1)
+        let h = max(size.height, 1)
+        #if canImport(UIKit)
+        let isPhone = isPhoneOverride ?? (UIDevice.current.userInterfaceIdiom != .pad)
+        #else
+        let isPhone = isPhoneOverride ?? true
+        #endif
+        let designH: CGFloat = isPhone ? 320.0 : (768.0 * (h / w))
+        return h / max(designH, 1)
+    }
+
+    /// Retail's arena `_zoom` - `BaseArenaView` ivar +0x0520.
+    ///
+    /// Written at 0x100375b70 as `calculateZoom:cellAmount: * 1.52381`, where the
+    /// multiplier is the f32 constant at 0x1027a7a10 = 1.5238100290298462 and the
+    /// multiplicand is retail's own design-unit zoom. `calcCellVertexCount`
+    /// (0x1003a590c) then multiplies the cell radius by `-[self zoom]` (which is
+    /// `_zoom`) to get the polygon count, so **this** is the LOD multiplier - not the
+    /// render zoom, which is points-per-world-unit (`cocosZoom * screenScale`).
+    ///
+    /// The port had been feeding the render zoom (`box.zoom`) to the LOD, which is
+    /// `screenScale` times too large on a phone (852/320 = 2.66 on an iPhone 15 Pro
+    /// portrait). That is 2.66x retail's polygon count for cells and 2.66x retail's
+    /// spike count for viruses at every zoom, which is the "dynamic spikes thing on
+    /// viruses isn't right" report.
+    static let arenaZoomMultiplier: Double = 1.5238100290298462
+
+    /// Retail's `_zoom` for the given camera state. Pass this to the LOD, never the
+    /// render zoom.
+    static func arenaLodZoom(totalRadius: CGFloat,
+                             cellCount: Int,
+                             viewportSize: CGSize,
+                             customZoomMultiplier: CGFloat = 1.0,
+                             isPhoneOverride: Bool? = nil) -> CGFloat {
+        let renderZoom = calculateZoom(totalRadius: totalRadius,
+                                       cellCount: cellCount,
+                                       viewportSize: viewportSize,
+                                       customZoomMultiplier: customZoomMultiplier,
+                                       isPhoneOverride: isPhoneOverride)
+        let perDesignUnit = renderZoom / (screenScale(for: viewportSize, isPhoneOverride: isPhoneOverride) * customZoomMultiplier)
+        return perDesignUnit * arenaZoomMultiplier
+    }
+
     static func impulseDecay(dt: Double) -> Double {
         // Exact `agar.io` ARM64 (`0x10004c4c4`): factor = 1.0 - baseVelocityCompensation * (1.0 - cellDeceleration) * dt
         return max(0.0, 1.0 - baseVelocityCompensation * (1.0 - cellDeceleration) * dt)

@@ -471,6 +471,46 @@ final class AgarParityTests: XCTestCase {
         }
     }
 
+    /// The LOD multiplier is retail's arena `_zoom` (+0x0520) =
+    /// `calculateZoom:cellAmount: * 1.52381`, where the constant is the f32 at
+    /// 0x1027a7a10. `calcCellVertexCount` (0x1003a590c) multiplies the cell radius
+    /// by `-[self zoom]` (which is `_zoom`) for the polygon count, and the write at
+    /// 0x100375b70 is `_zoom = calculateZoom(...) * 1.52381`. So the LOD multiplier
+    /// is the DESIGN-unit zoom, not the render zoom (`cocosZoom * screenScale`) -
+    /// the two differ by `screenScale`, ~2.66 on an iPhone 15 Pro portrait.
+    func testArenaLodZoomIsDesignUnitTimesMultiplier() throws {
+        // 0x1027a7a10, read as f32 out of the retail binary.
+        let multiplier = OriginalGameplay.arenaZoomMultiplier
+        XCTAssertEqual(multiplier, 1.5238100290298462, accuracy: 1e-12)
+        // It is not 1.0, and not the render path's screenScale.
+        XCTAssertNotEqual(multiplier, 1.0)
+
+        // iPhone 15 Pro portrait, 393 x 852 pt.
+        let vp = CGSize(width: 393, height: 852)
+        let render = OriginalGameplay.calculateZoom(totalRadius: CGFloat(OriginalGameplay.baseRadius),
+                                                     cellCount: 1, viewportSize: vp)
+        let perDesign = OriginalGameplay.screenScale(for: vp)
+        let lod = OriginalGameplay.arenaLodZoom(totalRadius: CGFloat(OriginalGameplay.baseRadius),
+                                                cellCount: 1, viewportSize: vp)
+        // screenScale = h / designH = 852/320 on a phone.
+        XCTAssertEqual(perDesign, 852.0 / 320.0, accuracy: 1e-9)
+        // arenaLodZoom must equal (render / screenScale) * multiplier.
+        let expected = Double(render) / Double(perDesign) * multiplier
+        XCTAssertEqual(Double(lod), expected, accuracy: 1e-9)
+        // ...and must NOT equal the render zoom, which is what the port fed the LOD.
+        XCTAssertNotEqual(Double(lod), Double(render), accuracy: 1e-6)
+        // The render zoom is screenScale times the design zoom, so the LOD was
+        // over-counting vertices by exactly screenScale / multiplier on a phone.
+        XCTAssertEqual(Double(render) / Double(lod), Double(perDesign) / multiplier, accuracy: 1e-9)
+        // On this viewport that is 2.6625/1.52381 = 1.747x too many.
+        XCTAssertEqual(Double(render) / Double(lod), 1.747, accuracy: 1e-3)
+
+        // The LOD must actually track the camera: a bigger total radius zooms out.
+        let small = OriginalGameplay.arenaLodZoom(totalRadius: 31.6227766016837, cellCount: 1, viewportSize: vp)
+        let large = OriginalGameplay.arenaLodZoom(totalRadius: 1000, cellCount: 8, viewportSize: vp)
+        XCTAssertLessThan(large, small)
+    }
+
     // MARK: - Arena physics/visual formulas verified against the disassembly
 
     /// `calculateVirusEdgeRadiusDelta` (0x1003a49fc), read directly:

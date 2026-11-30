@@ -1310,15 +1310,29 @@ struct OnlineGameView: View {
         }
     }
 
+    /// Screen size normalised to landscape (w >= h), matching `calculateZoom`'s
+    /// expectation. Same rule as ContentView's `resolvedViewportSize`.
+    private var resolvedViewportSize: CGSize {
+        let b = UIScreen.main.bounds.size
+        return CGSize(width: max(b.width, b.height), height: min(b.width, b.height))
+    }
+
     /// Exact copy of the offline deformation pass, applied to the interpolated
     /// remote cells (squish against pellets and arena walls — visual only).
     private func updateCellDeformation(dt: CGFloat) {
         let worldSize: CGFloat = OriginalGameplay.arenaSideLengthCGFloat
         let visRect = visibleWorldRect
-        // Retail multiplies the radius by the LIVE camera zoom (`-[self zoom]`
-        // forwards to the arena's `_zoom`, which is the interpolated
-        // `_cameraScale`), so ring resolution tracks the camera - it is not a
-        // fixed per-viewport value. Same `zoomLevel` the renderer uses.
+        // Retail's polygon count is `radius * -[self zoom]`, and that zoom is the arena's
+        // `_zoom` (+0x0520) = `calculateZoom:cellAmount: * 1.52381` - the DESIGN-unit
+        // zoom, not the render zoom (points per world unit). Feeding `zoomLevel` here
+        // gave every cell and virus ~screenScale times retail's vertex count.
+        let lodZoom = OriginalGameplay.arenaLodZoom(
+            totalRadius: max(playerCells.reduce(CGFloat(0)) { $0 + $1.cachedSolidRadius },
+                             CGFloat(OriginalGameplay.baseRadius)),
+            cellCount: max(playerCells.count, 1),
+            viewportSize: resolvedViewportSize,
+            customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9
+        )
         AgarPhysicsCore.deformArena(
             playerCells: &playerCells,
             botCells: &botCells,
@@ -1326,7 +1340,7 @@ struct OnlineGameView: View {
             visibleWorldRect: visRect,
             worldSize: worldSize,
             dt: dt,
-            cocosZoom: zoomLevel
+            cocosZoom: lodZoom
         )
     }
 }

@@ -3080,6 +3080,15 @@ struct GameWorldView: View {
         renderBox.cameraPos = smoothedPlayerPosition
         renderBox.zoom = zoomLevel
         renderBox.softBodyZoom = Float(OriginalGameplay.softBodyZoom(for: screenSize))
+        // Retail's arena `_zoom` (+0x0520) - the LOD multiplier for every polygon
+        // count. Distinct from `zoom` (points per world unit, used to draw).
+        renderBox.cellLodZoom = Float(OriginalGameplay.arenaLodZoom(
+            totalRadius: max(playerCells.reduce(CGFloat(0)) { $0 + $1.cachedSolidRadius },
+                             CGFloat(OriginalGameplay.baseRadius)),
+            cellCount: max(playerCells.count, 1),
+            viewportSize: screenSize,
+            customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9
+        ))
         renderBox.darkMode = darkModeGrid
         renderBox.showGrid = showGrid
         renderBox.showSkins = showSkins
@@ -10902,10 +10911,18 @@ struct ContentView: View {
     
     private func updateCellDeformation(dt: CGFloat, viewportSize: CGSize) {
         let worldSize: CGFloat = OriginalGameplay.offlineArenaSideLength
-        // Retail multiplies the radius by the LIVE camera zoom (`-[self zoom]`
-        // forwards to the arena's `_zoom`, which is the interpolated
-        // `_cameraScale`), so ring resolution tracks the camera - it is not a
-        // fixed per-viewport value. Same `zoomLevel` the renderer uses.
+        // Retail's polygon count is `radius * -[self zoom]`, and that zoom is the
+        // arena's `_zoom` (+0x0520) = `calculateZoom:cellAmount: * 1.52381` - the
+        // DESIGN-unit zoom, not the render zoom (points per world unit). The two
+        // differ by `screenScale`, which on a phone is ~2.66, so feeding `zoomLevel`
+        // here gave every cell and virus ~2.66x retail's vertex count.
+        let lodZoom = OriginalGameplay.arenaLodZoom(
+            totalRadius: max(playerCells.reduce(CGFloat(0)) { $0 + $1.cachedSolidRadius },
+                             CGFloat(OriginalGameplay.baseRadius)),
+            cellCount: max(playerCells.count, 1),
+            viewportSize: viewportSize,
+            customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9
+        )
         AgarPhysicsCore.deformArena(
             playerCells: &playerCells,
             botCells: &botCells,
@@ -10913,7 +10930,7 @@ struct ContentView: View {
             visibleWorldRect: visibleWorldRect,
             worldSize: worldSize,
             dt: dt,
-            cocosZoom: zoomLevel
+            cocosZoom: lodZoom
         )
     }
     

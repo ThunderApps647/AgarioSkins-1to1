@@ -1,4 +1,4 @@
-﻿import Foundation
+import Foundation
 import Metal
 import MetalKit
 import SwiftUI
@@ -53,6 +53,10 @@ final class ArenaRenderBox {
     var zoom: CGFloat = 1.0
     /// `[BaseArenaView zoom]`: fixed soft-body ring resolution factor.
     var softBodyZoom: Float = 0.7
+    /// Retail's arena `_zoom` (+0x0520) = `calculateZoom:cellAmount: *
+    /// 1.52381`. This is what `calcCellVertexCount` multiplies the radius by, so it -
+    /// not `zoom`, which is points-per-world-unit - drives every polygon count.
+    var cellLodZoom: Float = 0.7
     var darkMode: Bool = false
     /// Overrides the wall clock for deterministic offline snapshots (parity tests set a
     /// fixed value; the live app leaves it nil and uses CACurrentMediaTime).
@@ -891,7 +895,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 if let st = box.massManager?.renderStyle(for: sid) {
                     let ro = (shotR + 5.0) * sc * zoomPx
                     let ri = max(1.0, (shotR * (shotR - 5.0) / (shotR + 5.0)) * sc * zoomPx)
-                    let segs = max(7, min(1000, Int(floor(max(1, shotR * ptZoom)))))
+                    let segs = max(7, min(1000, Int(floor(max(1, shotR * box.cellLodZoom)))))
                     appendDiskFan(cx: sx, cy: sy, radius: ro, count: segs, color: rgba(st.borderColor, alphaMultiplier: a))
                     appendDiskFan(cx: sx, cy: sy, radius: ri, count: segs, color: rgba(st.color, alphaMultiplier: a))
                 }
@@ -937,7 +941,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         let nowTS = box.renderTime ?? CACurrentMediaTime()
         let rOutShot = (shotR + 5.0) * zoomPx
         let rInShot = max(1.0, (shotR * (shotR - 5.0) / (shotR + 5.0)) * zoomPx)
-        let segsShot = max(7, min(1000, Int(floor(max(1, shotR * ptZoom)))))
+        let segsShot = max(7, min(1000, Int(floor(max(1, shotR * box.cellLodZoom)))))
 
         var drawables: [RenderEntity] = []
         drawables.reserveCapacity(box.tokens.count + box.playerCells.count + box.botCells.count + box.animatingEatenCells.count + box.viruses.count + 64)
@@ -1025,7 +1029,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // camera zooms out and gains them as it closes in. It was pinned at a
                 // flat 8 here, so pellets never changed shape with zoom at all. Same
                 // formula the ejected-mass and cell paths already use.
-                let pelletSegs = max(7, min(1000, Int(floor(max(1, Float(tok.radius) * ptZoom)))))
+                let pelletSegs = max(7, min(1000, Int(floor(max(1, Float(tok.radius) * box.cellLodZoom)))))
                 appendDiskFan(cx: sx, cy: sy,
                               radius: Float(tok.radius) * zoomPx,
                               count: pelletSegs,
@@ -1096,7 +1100,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                     // the virus carried several times retail's spikes at every zoom.
                     // Same live `ptZoom` the cell, pellet and ejected-mass paths use,
                     // and the same even rounding.
-                    var rawCount = Int(floor(max(1, rW * ptZoom)))
+                    var rawCount = Int(floor(max(1, rW * box.cellLodZoom)))
                     rawCount += rawCount & 1
                     let vCount = max(30, min(1000, rawCount))
                     appendVirusFan(cx: sx, cy: sy, radiusWorld: rW, zoomPx: zoomPx, pointCount: vCount,
@@ -1115,7 +1119,7 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let rW = baseRadius * spawn
                 // calcCellVertexCount fallback before the soft-body arrays exist.
                 let minPoints = baseRadius <= 20.0 ? 7 : 10
-                let segCount = max(minPoints, min(1000, Int(floor(max(1, baseRadius * ptZoom)))))
+                let segCount = max(minPoints, min(1000, Int(floor(max(1, baseRadius * box.cellLodZoom)))))
                 let isSmall = baseRadius <= 18.0
                 // Retail passes for an unskinned, non-party cell, `SoftBodyCellView::drawCustom`
                 // (0x1003a4654) -> `drawOutlineWithVertices` (0x1003a5064) ->
