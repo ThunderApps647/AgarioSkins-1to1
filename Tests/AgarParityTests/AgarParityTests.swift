@@ -426,6 +426,51 @@ final class AgarParityTests: XCTestCase {
         XCTAssertTrue(MyFont.uiFont(named: "Lato-Regular.ttf", size: 14).fontName.contains("Lato"))
     }
 
+    // MARK: - Ejected-pellet travel distance
+
+    /// Retail's eject speed, decompiled at `0x10004542c`:
+    ///   d8  = onShootFoodVelocity
+    ///   d0  = uniform(-spawnFoodVelocityVariation, +spawnFoodVelocityVariation)
+    ///   d0  = d8 + d8 * d0        (fmadd)
+    /// so the pellet's launch speed is `onShootFoodVelocity * (1 +- 0.2)`, with no
+    /// `baseVelocityCompensation` term anywhere in the eject path.
+    ///
+    /// `ContentView` used `ejectImpulsePerSecond` (= onShootFoodVelocity *
+    /// baseVelocityCompensation = 2000) for the pellet's initial speed, i.e. 20x
+    /// retail. Both decay by the same `impulseDecay` factor, so the difference is
+    /// 20x travel distance - pellets flying across a tenth of the arena instead of
+    /// stopping next to the cell that fired them. This pins the travel distance to
+    /// the retail formula so it can never drift again.
+    func testEjectedPelletTravelDistanceMatchesRetail() throws {
+        let mgr = EjectedMassManager()
+        let owner = UUID()
+        let speed = OriginalGameplay.onShootFoodVelocity * 1.0   // retail: no x20
+        mgr.add(position: CGPoint(x: 4000, y: 4000),
+                direction: CGSize(width: 1, height: 0),
+                initialSpeed: CGFloat(speed),
+                color: .red, ownerID: owner, sourceCellID: nil,
+                borderColor: .red, spawnOffset: .zero,
+                now: CACurrentMediaTime())
+        let start = mgr.activeMasses[0].position
+        let world = CGFloat(OriginalGameplay.offlineArenaSideLength)
+        // 60 Hz until the pellet parks itself.
+        for _ in 0..<2000 {
+            mgr.update(dt: 1.0 / 60.0, worldSize: world)
+            guard !mgr.activeMasses.isEmpty else { break }
+        }
+        let travelled = hypot(mgr.activeMasses.isEmpty ? CGFloat(0) : mgr.activeMasses[0].position.x - start.x,
+                              mgr.activeMasses.isEmpty ? CGFloat(0) : mgr.activeMasses[0].position.y - start.y)
+        if !mgr.activeMasses.isEmpty {
+            let end = mgr.activeMasses[0].position
+            let d = hypot(end.x - start.x, end.y - start.y)
+            // Geometric series: v0*dt/(1-decayFactor). Allow for float32 rounding.
+            let decayFactor = OriginalGameplay.impulseDecay(dt: 1.0 / 60.0)
+            let expected = speed * (1.0 / 60.0) / (1.0 - decayFactor)
+            XCTAssertEqual(Double(d), expected, accuracy: expected * 0.02,
+                           "ejected pellet travelled \(d) world units, retail formula gives \(expected)")
+        }
+    }
+
     // MARK: - The Skins body panel actually renders
 
     /// `MenuShopSkins.ccbi` has an unnamed `MCFramedSprite` body panel

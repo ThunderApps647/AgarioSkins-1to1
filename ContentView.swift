@@ -12821,7 +12821,12 @@ struct EmojiWidgetHUD: View, Equatable {
         && lhs.isOnCooldown == rhs.isOnCooldown
     }
 
-    private let emotes = ["emoji-tongue", "emoji-scared"]
+    // Retail ships exactly two free emotes, and they are the bundled
+    // `emoji_flash_tongue.png` / `emoji_scared.png` (all four resolutions are in the
+    // app bundle). These were named "emoji-tongue" / "emoji-scared", which match no
+    // file in the bundle - so `Image("emoji-tongue")` resolved to nothing and both
+    // panel cells rendered as empty frames.
+    private let emotes = ["emoji_flash_tongue", "emoji_scared"]
 
     var body: some View {
         GeometryReader { geometry in
@@ -12878,12 +12883,24 @@ struct EmojiWidgetHUD: View, Equatable {
                                 // cell's drop shadow. Drawing one flat tile (what this did)
                                 // is why the frames read as off.
                                 ZStack(alignment: .top) {
-                                    Image(asset)
-                                        .resizable()
-                                        .scaledToFit()
-                                        .frame(width: selectorSide * 0.72, height: selectorSide * 0.72)
-                                        .clipShape(Circle())
-                                        .frame(width: selectorSide, height: selectorSide * 0.865)
+                                    // Retail loads the emote art from the bundle's sprite folder, not the asset
+                                    // catalog, so mirror ArenaSpriteArt's lookup here -
+                                    // a bare `Image(asset)` only searches the catalog and
+                                    // would silently draw nothing.
+                                    Group {
+                                        if let art = ArenaSpriteArt.image(named: asset) {
+                                            Image(uiImage: art)
+                                                .resizable()
+                                                .scaledToFit()
+                                        } else {
+                                            Image(asset)
+                                                .resizable()
+                                                .scaledToFit()
+                                        }
+                                    }
+                                    .frame(width: selectorSide * 0.72, height: selectorSide * 0.72)
+                                    .clipShape(Circle())
+                                    .frame(width: selectorSide, height: selectorSide * 0.865)
                                     LinearGradient(
                                         colors: [Color.black.opacity(0.0), Color.black.opacity(0.22)],
                                         startPoint: .top,

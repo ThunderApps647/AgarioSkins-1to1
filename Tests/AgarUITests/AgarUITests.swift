@@ -196,7 +196,9 @@ final class AgarUITests: XCTestCase {
         // Exercise HUD actions (Emoji toggle + emote pick, Leaderboard toggle, Split, Feed, Pause)
         if let emojiBtn = firstExisting(app, ids: ["ccbi.onToggle"], timeout: 2.0) {
             waitAndTap(emojiBtn)
-            if let tongueBtn = firstExisting(app, ids: ["hud.emote.emoji-tongue"], timeout: 2.0) {
+            // Retail ships exactly two free emotes; the port's cells are keyed by the
+    // bundled sprite names, so the identifier follows the art, not a nickname.
+    if let tongueBtn = firstExisting(app, ids: ["hud.emote.emoji_flash_tongue"], timeout: 2.0) {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                 if let lbBtn = firstExisting(app, ids: ["hud.leaderboard"], timeout: 2.0) {
                     waitAndTap(lbBtn)
