@@ -2067,14 +2067,12 @@ final class ArenaStarTokenStore {
         tokens.append(StarToken(position: randomPoint(worldSize: worldSize)))
     }
 
-    /// Advance the pickup spin. Called from the arena tick so the star reads as a
-    /// rotating pickup rather than a static pentagon.
+    /// Retired. Retail's `_starColor` is a plain colour on a stationary five-point
+    /// star view - nothing in the binary, the CCBI set, or the atlases rotates the
+    /// pickup, and the spin made the pickups read as a HUD decoration rather than
+    /// arena food. Kept as a no-op so the call sites stay valid.
     func advance(dt: CGFloat) {
-        guard !tokens.isEmpty else { return }
-        for i in tokens.indices {
-            tokens[i].spin += CGFloat(OriginalGameplay.tokenSpinRadiansPerSecond) * dt
-            if tokens[i].spin > .pi * 2 { tokens[i].spin -= .pi * 2 }
-        }
+        _ = dt
     }
 
     func reset() {
@@ -10835,9 +10833,19 @@ struct ContentView: View {
                 // carries the launch at exactly retail's magnitude; the steering step in the
                 // movement loop is suppressed while an impulse is live, so the two terms do
                 // not add up to double retail's speed.
-                // Retail's own speed function at the child's new radius - this is the
-                // `sub_100047320` value, verified against the binary by emulation.
-                let launchSpeed = CGFloat(OriginalGameplay.speed(forRadius: Double(visualRadius)))
+                // Retail's split ejection is `onSplitVelocity` (GameConfiguration.json = 100)
+// normalised by `baseVelocityCompensation` (20) = 2000 world units/second,
+// jittered by `spawnFoodVelocityVariation` (+/-20%) exactly as the virus-pop
+// // path below already does. The virus-pop launch at line 10312 uses precisely
+                // this expression; the player split was using `speed(forRadius:)`
+                // instead, which is the *steering* speed at the child's radius (456 for
+                // a mass-5 piece) - 4.4x too slow, so the pieces drifted apart by
+                // ~110 units (2.5 radii) and read as "two cells right next to each
+                // other". `sub_100047320`'s emulated return (`AgarSplitLaunchVectors`
+                // `binaryRaw` = velocityMultiplier * pow(childRadius, inputFactorPow))
+                // is the cell's sustained `+0x18` speed, not the burst.
+                let launchSpeed = CGFloat(OriginalGameplay.splitImpulsePerSecond)
+                    * CGFloat.random(in: (1.0 - OriginalGameplay.spawnFoodVelocityVariation)...(1.0 + OriginalGameplay.spawnFoodVelocityVariation))
                 let launchVelocity = CGSize(
                     width: launchDirection.width * launchSpeed,
                     height: launchDirection.height * launchSpeed)
@@ -11035,8 +11043,9 @@ struct ContentView: View {
         let starWorld = CGFloat(OriginalGameplay.offlineArenaSideLength)
         var starEaten: [Int] = []
         for (starIdx, star) in stars.enumerated() {
-            var eaterID: UUID? = nil
-            for cell in playerCells {
+            var eaterIndex: Int? = nil
+            for i in playerCells.indices {
+                let cell = playerCells[i]
                 // Contact, same rule as the food-token pass: the soft-body contour
                 // bulges past the nominal radius, so requiring the centre to be inside
                 // the star left a visible gap.
@@ -11047,15 +11056,20 @@ struct ContentView: View {
                 let dy = cell.position.y - star.position.y
                 if dy < -eatDistance || dy > eatDistance { continue }
                 if dx * dx + dy * dy < eatDistance * eatDistance {
-                    eaterID = cell.id
+                    eaterIndex = i
                     break
                 }
             }
-            if let eaterID {
+            if let eaterIndex {
+                // Stars are mass pickups, not decoration: the food-token pass credits
+                // +4 per pellet and the star pickup credits the same. This pass
+                // previously bumped only the HUD counter, so collecting a star moved no
+                // mass at all - "they don't appear to give mass".
+                playerCells[eaterIndex].targetMass += 4
                 consumeAnimations.append(ConsumedPickupAnimation(
                     kind: .token,
                     position: star.position,
-                    eaterCellID: eaterID))
+                    eaterCellID: playerCells[eaterIndex].id))
                 starEaten.append(starIdx)
             }
         }
@@ -12018,6 +12032,35 @@ struct MatchSummaryStats: Equatable {
 }
 
 struct TopBarHUD: View, Equatable {
+    /// The collectable counter's icon. Retail's `CollectibleCounter.ccbi` carries
+    /// `_collectableSprite` as an `MCAutoScalableSprite` with no frame in the file
+    /// (it is set at runtime), so the exact art is not recoverable from the bundle.
+    /// Drawing the same gold five-point star the arena pickups use keeps the HUD and
+    /// the world consistent and removes the invented snowflake, which matches no
+    /// retail asset and is what the counter was showing.
+    static func goldStarCounterImage() -> UIImage {
+        let size = CGSize(width: 40, height: 40)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let c = UIGraphicsGetCurrentContext()!
+            let gold = UIColor(red: 1.0, green: 0.80, blue: 0.10, alpha: 1.0)
+            let rim = UIColor(red: 0.72, green: 0.52, blue: 0.02, alpha: 1.0)
+            func star(_ radius: CGFloat, _ color: UIColor) {
+                c.move(to: CGPoint(x: size.width / 2, y: size.height / 2 - radius))
+                for i in 0..<10 {
+                    let r = (i & 1) == 0 ? radius : radius * 0.42
+                    let a = CGFloat(i) * (2.0 * CGFloat.pi / 10.0) - CGFloat.pi / 2.0
+                    c.addLine(to: CGPoint(x: size.width / 2 + r * cos(a),
+                                          y: size.height / 2 + r * sin(a)))
+                }
+                c.closePath()
+                c.setFillColor(color.cgColor)
+                c.fillPath()
+            }
+            star(19, rim)
+            star(17, gold)
+        }
+    }
+
     let score: Int
     let tokenCount: Int
     let fps: Int
@@ -12084,12 +12127,12 @@ struct TopBarHUD: View, Equatable {
                                 replacingSlotViews: [
                                     "_visualNode": AnyView(
                                         Group {
-                                            if let art = ArenaSpriteArt.image(named: "token-snowflake") {
+                                            if let art = ArenaSpriteArt.image(named: "10thBday_token_bundle_3") {
                                                 Image(uiImage: art)
                                                     .resizable()
                                                     .aspectRatio(contentMode: .fit)
                                             } else {
-                                                Image("token-snowflake")
+                                                Image(uiImage: Self.goldStarCounterImage())
                                                     .resizable()
                                                     .aspectRatio(contentMode: .fit)
                                             }

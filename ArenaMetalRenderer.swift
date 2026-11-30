@@ -1004,10 +1004,12 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 let sty = Float(star.position.y) * zoomPx + screenOffY
                 let sr = Float(star.radius) * zoomPx
                 // Gold with a darker rim reads as the same star at both ends of the LOD.
+                // No rotation: retail's pickup is a stationary view, and the spin made
+                // the stars read as a HUD decoration rather than arena food.
                 let gold = SIMD4<Float>(1.0, 0.80, 0.10, 1.0)
                 let rim = SIMD4<Float>(0.72, 0.52, 0.02, 1.0)
-                appendStar(cx: stx, cy: sty, radius: sr * 1.12, rotation: Float(star.spin), color: rim)
-                appendStar(cx: stx, cy: sty, radius: sr, rotation: Float(star.spin), color: gold)
+                appendStar(cx: stx, cy: sty, radius: sr * 1.12, rotation: 0, color: rim)
+                appendStar(cx: stx, cy: sty, radius: sr, rotation: 0, color: gold)
 
             case .token(let tok):
                 // Food pellets in the client are flat palette-coloured discs at
@@ -1048,7 +1050,13 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // multiplier with no constant - so the spikes were 1.3x retail's height
                 // on a small virus and 3.6x on a 1000-unit one (90 vs 25).
                 let spikeDelta = rW * 0.02 + 5.0
-                let borderOff: Float = 0.0
+                // The darker rim around the virus body. It is
+                // `calculateVirusEdgeRadiusDelta`'s own value - `radius *
+                // virusEdgeRadiusMultiplier + 5` in world units - so the rim grows
+                // with the virus exactly as retail's does. Setting it to 0 (which a
+                // previous pass did, reading the party-only ring as the whole story)
+                // removed the darker border entirely and left a flat green disc.
+                let borderOff: Float = rW * 0.02 + 5.0
                 let bodyOff: Float = 0.0
                 // drawFillingWithVertices (0x1003a528c) insets every non-local fill by
                 // 10 screen points, viruses included.
@@ -1248,16 +1256,16 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 //     own colour.
                 // Skinned non-player cells return before this pass in the client.
                 if skinTex == nil {
-                    // Retail draws the local player's fill as a 0xC0C0C0 wash at
-                    // alpha*0.75 over the full radius, and every other cell's fill at
-                    // (r - 10)/r in its own colour. A previous pass dropped both:
-                    // it painted the cell colour at the inset for everybody and
-                    // removed the local wash entirely.
-                    let localWash: Bool = isLocal
-                    let fillColor = localWash
-                        ? SIMD4<Float>(0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, fillSIMD.w * 0.75)
-                        : fillSIMD
-                    let fillScale: Float = localWash ? 1.0 : innerScale
+                    // drawFillingWithVertices (0x1003a528c) branches on
+                    // `_isVeteranLocked` (ivar +0x03d5), NOT on "is the local player".
+                    // That ivar marks a veteran-locked skin, which the port does not
+                    // model, so every cell - including the player's own - takes the
+                    // else branch: the fill at `1 - 10/(radius * zoom)` in the cell's
+                    // own colour. Gating the 0xC0C0C0 grey wash on `isLocal` instead
+                    // painted the player's entire unskinned cell flat grey, which is
+                    // the "no skin on my cells appears as one weird colour" report.
+                    let fillColor = fillSIMD
+                    let fillScale: Float = innerScale
                     if c.deformedVertices.count >= 8 {
                         let fillVerts = fillScale >= 0.999
                             ? c.deformedVertices
