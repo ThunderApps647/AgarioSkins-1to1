@@ -1028,3 +1028,35 @@ that would name the key is past the end of the `__TEXT` file mapping and is not
 statically readable). The absolute-expiry semantics are recorded in
 `testSplitImmunityIsAbsoluteExpiryTimesOneMillion`, which pins the `1_000_000`
 multiplier and the clock-sum shape without depending on the key's name.
+
+### OPEN - ejected-mass contour offset (one unverified number)
+
+The ejected-mass draw pair in `ArenaRenderBox` is:
+
+```swift
+let rOutShot = (shotR + 5.0) * zoomPx
+let rInShot  = max(1.0, (shotR * (shotR - 5.0) / (shotR + 5.0)) * zoomPx)
+```
+
+The **inner** disc is now provably correct: `shotR * (shotR-5)/(shotR+5)` is exactly
+`radius * (1 - 10/(radius+5))`, the same formula the cell fill uses, and it follows
+from `-[SoftBodyCellView scale]` being `1 + 5/radius` (correction 2). At
+`shotMassBaseRadius = 40` that is 31.111 where `1 - 10/(40+5) = 0.77778`.
+
+The **outer** disc is `radius + 5` world units, which is `radius * (1 + 5/radius)` -
+i.e. `radius * scale`, the same divisor the fill uses. But the CELL'S outer contour
+(correction 2, `drawOutlineWithVertices` flat branch) uses `1 + 10/(radius*zoom)` -
+a different constant (10 vs 5) and a different divisor (`zoom` vs `scale`). One of
+the two derivations must be describing a different code path.
+
+I could not settle it: the ejected-mass render path is not objc-dispatched (its
+draw selectors do not appear in the `selrefs`/`thunks4`/`blmap2` graph at all, and
+`shotMassBaseRadius` has exactly one `adrp+add` reader at `0x10003f314`, which is
+the arena-config bootstrap storing it into `arena->[0x110]`). The one accessor of
+`arena->[0x110]` that looks like a getter, `0x1003b05e0`, is not in any ObjC method
+list, and the function immediately after it belongs to a rewards class.
+
+So `rOutShot` is left as-is rather than changed on a guess. The inner disc - the
+one that actually produces the visible rim between the border colour and the body
+colour - is verified. The outer disc affects only how far the border colour extends
+beyond the pellet.
