@@ -71,8 +71,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" | tee build/xctest_parity.log
-          cp -R /tmp/agar_snapshots/* build/snapshots/ 2>/dev/null || true
-          xcrun xcresulttool export attachments --path build/TestResults_Parity.xcresult --output-path build/snapshots/xcresult_parity_attachments 2>/dev/null || true
+          # NOT `|| true` here: a silently failed copy made the visual guard report
+          # every screen MISSING ("did the render test crash?") instead of naming the
+          # real cause. Fail loudly and count what actually landed.
+          cp -R /tmp/agar_snapshots/. build/snapshots/
+          echo "visual_guard: $(ls -1 build/snapshots/*.png 2>/dev/null | wc -l | tr -d ' ') PNG snapshots copied"
+          test -s build/TestResults_Parity.xcresult && \
+            xcrun xcresulttool export attachments --path build/TestResults_Parity.xcresult --output-path build/snapshots/xcresult_parity_attachments
       - name: Visual guard (baseline comparison)
         if: always()
         run: |
