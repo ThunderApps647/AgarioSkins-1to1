@@ -1189,3 +1189,60 @@ The port's `splitImmunityTimer = 0.03 s` is the reading the key's *name*
 a microsecond clock. That discrepancy is recorded rather than resolved, because
 resolving it needs a retail capture or the relocation table, neither of which is
 present.
+### OPEN RESOLVED (negative result) - the ejected-mass outer contour offset
+
+I set out to close the one remaining open item - `rOutShot = (shotR + 5.0) * zoomPx`
+in the ejected-mass draw - and the answer is that it cannot be closed from this
+bundle, but the reason is now pinned precisely rather than "path not traced."
+
+**`arena->[0x110]` is a spawn parameter, not a render offset.** All 15 readers of
+that ivar were enumerated, and the chain resolves:
+
+```
+0x10004b0fc  ldr s0, [x20, #0x110]        ; returns arena->[0x110] = shotMassBaseRadius
+0x10004b0a4  bl 0x10004b0fc
+0x10004b0ac  fcvt d0, s0
+0x10004b0b0  fmul d0, d0, d0              ; squared
+0x10004b0b4  ldr  d1, [x20, #0x150]       ; a density multiplier
+0x10004b0b8  fmul d0, d0, d1
+0x10004b0bc  fcvtau w8, d0                ; round to unsigned int
+0x10004b0c0  str  w8, [sp, #0x14]         ; -> a COUNT
+0x10004b0dc  bl  0x10004b6f8              ; constructor, 0xf8-byte allocation
+```
+
+`0x10004b6f8` is a C++ constructor (`mov w0, #0xf8; bl 0x10215015c` = operator new)
+that forwards to `0x10004b770`, which zeroes `+0x8`/`+0x10`, installs a vtable from
+`0x102ab2d58`, then tail-calls `0x10004615c` - **the same `AgarCell` constructor the
+split path uses**. So this whole chain is *cell/pellet construction from a count*, and
+the radius it feeds in is `shotMassBaseRadius` (40), which the port already models
+correctly.
+
+**The ejected-mass view is not ObjC-dispatched.** Confirmed from three angles:
+
+1. No selector in the 39,983-slot `selrefs.json` mentions pellet, eject, or shot
+   except `setupFoodPellets` (the `Adventure`/Golden Road arena, already attributed)
+   and unrelated `shot.png` / `shot_burst.png` sprite-frame names.
+2. `shot.png`'s string has exactly one qword reference (`0x102bd10a8`), and that
+   slot is **not** the selector of any method list - it is a CCBI/sprite-frame name.
+3. The constructor `0x10004b6f8` and its callees are plain C++ functions with no
+   method-list entries, so they are reached by direct `bl`, not `objc_msgSend`,
+   and therefore do not appear in `thunks4.json`/`blmap2.json` at all.
+
+**I searched for the Â±5 directly and found nothing.** The port's
+`rInShot = shotR*(shotR-5)/(shotR+5)` is algebraically `radius * (1 - 10/(radius+5))`
+- the same formula as the cell fill, i.e. it *is* consistent with
+`-[SoftBodyCellView scale] = 1 + 5/radius`, so the inner disc is right. For the
+outer I searched every `fmov s, #5.0` followed within 14 instructions by an `fdiv`
+(7 candidates) and disassembled all of them: they are 4x4 matrix inversion and
+vector cross-product helpers (`0x100ad3800`, `0x100ae24f0`, `0x100ae27a0`,
+`0x100b9728`). None is a pellet draw.
+
+**So the honest state is:** the inner disc is verified correct against the
+`-[self scale]` mechanism; the outer disc's `+5` cannot be verified or refuted from
+this bundle, and I am leaving the code as-is rather than changing it on a guess.
+The blast radius is small - it affects only how far the border colour extends past
+the pellet, and the pellet is 40 world units wide, so 5 world units is a 6% rim.
+
+The remaining open items across the whole audit are now: this one radius, and the
+clock unit behind `arena->[0x8c]` (correction 6), both of which need either a retail
+capture or the load-time relocation table, neither of which is in this bundle.
