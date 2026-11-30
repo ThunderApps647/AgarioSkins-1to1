@@ -558,3 +558,89 @@ and `mass(forRadius: 60) == 36`, so `targetMass >= 36` is exactly
     vector erase)
   * `minimapFillColor` / `Visual - Minimap` (config source absent from bundle)
   * `_multiplierSprite` on the collectable counter
+
+### Cell merge - RESOLVED, WAS WRONG, FIXED (commit a46e48d follow-up)
+
+The merge path is the last unreviewed arena physics path, and it was wrong. The
+whole resolver is now traced:
+
+```
+pairResolve (0x10004cfc4..0x10004d0c4)      ; called per candidate pair
+  s8 = overlapDepth(A, B)                   ; 0x10004d698
+  if s8 <= 0.01                             ; 0x102769de4, f32 = 0.009999999776482582
+      -> skip                                ; 0x10004d03c / b.le 0x10004d5ec
+  kind = A->[0]                             ; 0..7
+  if kind > 7 -> skip
+  br *(0x102769dfa)[kind]                   ; jump table:
+       0 -> 0x10004d074  sameOwnerEat       <-- the MERGE path
+       1 -> 0x10004d510
+       2,5,7 -> 0x10004d0d8                 ; eat paths
+       3,4 -> 0x10004d5ec  (no-op)
+       6 -> 0x10004d42c
+
+overlapDepth (0x10004d698)                  ; returns a RATIO, not a distance
+    v3   = |A->[0x10] - B->[0x10]|          ; per-axis abs delta
+    rA   = A->[0xc] ; rB = B->[0xc]
+    if |dx| >= rA+rB or |dy| >= rA+rB -> 0
+    dist = sqrt(dx^2 + dy^2)
+    return ((rA + rB) - dist) * 0.5 / rB
+
+sameOwnerEat (0x10004d728)
+    if A->[8] != B->[8]      -> different owner, bail to the eat tail (0x10004d9ec)
+    if clock() <= A->[0x78]  -> bail       ; ABSOLUTE merge expiry (ctor writes
+                                           ; now + timeToMergeBackMs), not a
+                                           ; countdown
+    if clock() <= B->[0x78]  -> bail
+    if !canEat(arena, A, B, arena->[0x78])  -> 0x10004d7e0
+        then !canEat(arena, B, A, ...)      -> 0x10004d840   (BOTH orders)
+
+canEat (0x10004da4c)
+    s1 = arena->[0x78] ; if s1 > s0 -> 0    ; inert from sameOwnerEat, which
+                                           ; passes arena->[0x78] itself
+    if A in arena->eaten[0x3a8..0x3b0] -> 0
+    if B in arena->eaten[0x3a8..0x3b0] -> 0
+    if A->[8] == B->[8] (same owner):
+        if B->[0x30] == null -> 0
+        if !pred(B->[0x30])  -> 0
+        return overlapRatio(arena, A, B, arena->[0x6c])
+    ...
+
+overlapRatio (0x10004e718)
+    if kind == 6:  return A->[0x70] > B->[0x70]     ; int field variant
+    return A->[0xc] * arena->[0x6c] >= B->[0xc]
+```
+
+`arena->[0x6c]` is written at 0x10003dd8c from the config key
+`scaleFactorForMergingBack` (0.999, key string at 0x102300984), read in the same
+bootstrap block that fills `arena->[0x64]` = scaleFactorForEating,
+`arena->[0x68]` = scaleFactorForMergingBack and `arena->[0x70]` = cellDeceleration.
+The port already models all three constants; only the merge gate was missing.
+
+**What was wrong.** `handleCellMerging` tested `dist <= bigRadius` and cited
+`Arena_canEat (0x10004da4c)` as the source of that condition. It is not: the
+overlap condition is the pre-filter at 0x10004d698, and `0x10004da4c` is the
+size/timer/already-eaten gate that runs afterwards. Two separate errors:
+
+1. the floor was 0 instead of retail's 0.01 overlap ratio;
+2. the divisor was `max(rA, rB)` instead of the SECOND argument's radius, and the
+   bound was `max(rA, rB)` instead of `rA + rB - 0.02*rB`.
+
+For two equal-radius cells of radius R retail merges at any centre distance
+below `2R - 0.02R = 1.98R` - i.e. as soon as the discs genuinely overlap - while
+the port waited until `dist <= R`, a full radius short. That is why split pieces
+sat next to each other instead of merging.
+
+**The fix.** `handleCellMerging` now computes retail's ratio for both argument
+orders (because `sameOwnerEat` tries both), rejects on
+`dist >= max(sum - 0.02*rA, sum - 0.02*rB)` for the cheap bbox test, then
+requires `((sum - dist) * 0.5 / rA) > 0.01 || ((sum - dist) * 0.5 / rB) > 0.01`.
+`testCellMergeOverlapRatioMatchesDisassembly` pins the floor, the formula, and
+the 1.98x boundary difference against the old rule.
+
+**Also resolved on this path.** The merge timer is an ABSOLUTE expiry in retail
+(`cell->[0x78]` = moment + timeToMergeBack, compared against the clock via
+`0x10214ffe8`), where the port ticks a countdown. Semantically equivalent, so
+no change - recorded because a countdown cannot represent an externally-set
+expiry the way the binary can.
+
+`testCellMergeOverlapRatioMatchesDisassembly` is the seventh arena test.

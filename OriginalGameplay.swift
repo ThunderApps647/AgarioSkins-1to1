@@ -142,6 +142,10 @@ enum OriginalGameplay {
     static let eatMassRatio: Double = 1.0 / (scaleFactorForEating * scaleFactorForEating)
     static let scaleFactorForMergingBack: Double = 0.999
     static let overlapRatioForEating: Double = 0.5
+    /// The minimum `((rA + rB) - dist) * 0.5 / rB` for any pair interaction,
+    /// including the same-owner merge. The f32 at 0x102769de4, read as the `fcmp`
+    /// operand at 0x10004d040 (`fcmp s8, s0 ; b.le -> skip`).
+    static let mergeOverlapRatioThreshold: Double = 0.01
     static let maxMagnitudeFactor: Double = 1.5
     static let percentageOfCellToSquash: CGFloat = 0.4
 

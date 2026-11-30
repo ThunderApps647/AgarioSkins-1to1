@@ -11425,16 +11425,48 @@ struct ContentView: View {
                         bigIdx = b; smallIdx = a
                     }
                     
-                    let bigRadius = cells[bigIdx].cachedSolidRadius
-                    // Arena_canEat (0x10004da4c) merge overlap check: dist <= bigRadius
-                    let threshold = bigRadius
+                    // Retail's pair-interaction pre-filter, `0x10004d698`:
+                    //   rA  = A->[0xc], rB = B->[0xc]           (radii)
+                    //   sum = rA + rB
+                    //   return 0 if |dx| >= sum or |dy| >= sum
+                    //   dist = sqrt(dx^2 + dy^2)
+                    //   overlapDepth = ((sum - dist) * 0.5) / rB
+                    // and `0x10004d03c` gates EVERY pair interaction - the
+                    // same-owner merge included - on
+                    //   overlapDepth > 0.01      (0x102769de4 = 0.009999999776482582)
+                    //
+                    // `sameOwnerEat` (0x10004d728) then makes both `0x10004d7e0` and
+                    // `0x10004d840` calls, i.e. `canEat` with both argument orders,
+                    // so the effective condition is the disjunction of the two
+                    // ratios. `canEat` itself (0x10004da4c) is the size gate
+                    // (`radius * arena->[0x6c]` = scaleFactorForMergingBack >=
+                    // radius), the absolute merge-timer gate on cell->[0x78], and
+                    // the already-eaten list at arena->[0x3a8]; its FIRST float
+                    // comparison is inert here because the caller passes
+                    // `arena->[0x78]` itself.
+                    //
+                    // The port tested `dist <= bigRadius`, which is neither the
+                    // floor (0.01) nor the divisor (the SECOND argument's radius,
+                    // not the bigger cell's). Rewritten to the retail expression.
+                    let rA = cells[a].cachedSolidRadius
+                    let rB = cells[b].cachedSolidRadius
+                    guard rA > 0, rB > 0 else { continue }
+                    let sum = rA + rB
+                    // overlapDepth > 0.01  =>  dist < sum - 0.02 * divisor, so the
+                    // bbox reject stays valid against both orderings.
+                    let threshold = max(sum - 0.02 * rA, sum - 0.02 * rB)
                     guard threshold > 0 else { continue }
-                    
-                    let dx = cells[smallIdx].position.x - cells[bigIdx].position.x
+
+                    let dx = cells[b].position.x - cells[a].position.x
                     if dx < -threshold || dx > threshold { continue }
-                    let dy = cells[smallIdx].position.y - cells[bigIdx].position.y
+                    let dy = cells[b].position.y - cells[a].position.y
                     if dy < -threshold || dy > threshold { continue }
-                    if dx * dx + dy * dy > threshold * threshold { continue }
+                    let distSq = dx * dx + dy * dy
+                    if distSq >= threshold * threshold { continue }
+                    let dist = max(distSq.squareRoot(), 0.0001)
+                    let overlapAB = ((sum - dist) * 0.5) / rA
+                    let overlapBA = ((sum - dist) * 0.5) / rB
+                    guard overlapAB > 0.01 || overlapBA > 0.01 else { continue }
                     
                     let bigID = cells[bigIdx].id
                     cells[smallIdx].isMerging = true

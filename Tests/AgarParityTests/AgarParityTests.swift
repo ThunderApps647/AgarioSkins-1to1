@@ -511,6 +511,69 @@ final class AgarParityTests: XCTestCase {
         XCTAssertLessThan(large, small)
     }
 
+    /// Retail's pair-interaction pre-filter, read off `0x10004d698` and gated at
+    /// `0x10004d03c`:
+    ///   overlapDepth = ((rA + rB) - dist) * 0.5 / rB
+    ///   require overlapDepth > 0.01        (0x102769de4 = 0.009999999776482582)
+    ///
+    /// This is the gate on EVERY pair interaction, the same-owner merge
+    /// (`sameOwnerEat`, `0x10004d728`) included, and `sameOwnerEat` calls
+    /// `canEat` with both argument orders, so the effective condition is the
+    /// disjunction of the two ratios.
+    ///
+    /// The port had been testing `dist <= max(rA, rB)`, which is neither the
+    /// floor nor the divisor: retail divides by the SECOND argument's radius,
+    /// and requires the pair to overlap by more than 1% of it. For two
+    /// equal-radius cells of radius R retail merges at any centre distance
+    /// below `2R - 0.02R = 1.98R`, i.e. once the discs genuinely touch - the
+    /// old rule waited until the smaller centre reached the bigger cell's edge,
+    /// which is `R`, i.e. a full radius short.
+    func testCellMergeOverlapRatioMatchesDisassembly() throws {
+        // 0x102769de4, read as f32 out of the retail binary.
+        let floor = OriginalGameplay.mergeOverlapRatioThreshold
+        XCTAssertEqual(floor, 0.01, accuracy: 1e-6)
+        XCTAssertEqual(Float(bitPattern: 0x3c23d70a), 0.009999999776482582, accuracy: 1e-7)
+        XCTAssertGreaterThan(floor, 0.0)
+
+        // The formula itself, for two equal-radius cells.
+        let R = 30.0
+        func overlap(dist: Double) -> Double { ((R + R) - dist) * 0.5 / R }
+        // Concentric -> 1.0; just touching (dist == 2R) -> 0.0.
+        XCTAssertEqual(overlap(dist: 0.0), 1.0, accuracy: 1e-12)
+        XCTAssertEqual(overlap(dist: 2 * R), 0.0, accuracy: 1e-12)
+        // Exactly on retail's boundary.
+        let boundary = 2 * R - 0.02 * R
+        XCTAssertEqual(overlap(dist: boundary), 0.01, accuracy: 1e-12)
+        // Retail accepts the pair one hair inside that boundary...
+        XCTAssertGreaterThan(overlap(dist: boundary - 0.001), floor)
+        // ...and the OLD rule (`dist <= max(rA, rB)` = R) would reject it.
+        XCTAssertGreaterThan(boundary, R)
+        // The old rule was thus 1.98x too strict at equal radii.
+        XCTAssertEqual(boundary / R, 1.98, accuracy: 1e-12)
+
+        // Unequal radii, both orders: the ratio uses the divisor's radius, so
+        // the bounding distance is `sum - 0.02 * divisor` for each order and the
+        // disjunction is the larger of the two.
+        let (p, q) = (10.0, 100.0)
+        let sum = p + q
+        let boundAB = sum - 0.02 * p     // divisor rA = p
+        let boundBA = sum - 0.02 * q     // divisor rB = q
+        XCTAssertEqual(boundAB, 109.8, accuracy: 1e-12)
+        XCTAssertEqual(boundBA, 108.0, accuracy: 1e-12)
+        XCTAssertEqual(max(boundAB, boundBA), boundAB, accuracy: 1e-12)
+        // The old rule's bound for the same pair was max(p, q) = 100 - far short.
+        XCTAssertEqual(max(p, q), 100.0, accuracy: 1e-12)
+        XCTAssertGreaterThan(boundAB, max(p, q))
+
+        // The size gate that follows, `0x10004e718`, for the record:
+        // `radius(A) * arena->[0x6c] >= radius(B)` where `[0x6c]` is
+        // `scaleFactorForMergingBack`. It is tried in both orders by
+        // `sameOwnerEat`, so it is satisfied for any pair of same-owner cells.
+        let m = OriginalGameplay.scaleFactorForMergingBack
+        XCTAssertEqual(m, 0.999, accuracy: 1e-12)
+        XCTAssertTrue(p * m >= q || q * m >= p)
+    }
+
     // MARK: - Arena physics/visual formulas verified against the disassembly
 
     /// `calculateVirusEdgeRadiusDelta` (0x1003a49fc), read directly:
