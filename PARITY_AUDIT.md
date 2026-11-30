@@ -947,3 +947,49 @@ even-only (mean +delta/2).
 eject speed, the food count, wall squash, split eligibility, the HUD counter geometry,
 the minimap colours, `-[self scale]`, the marker-label timing, the minimap palette
 byte swap. Nothing in `PARITY_AUDIT.md`'s open-items list remains unresolved.
+
+### CORRECTION 4 - the split's immunity expiry and the merge countdown
+
+`sub_100046FE8`'s tail, read directly:
+
+```
+0x100047098  stp   s9, s8, [x8, #0x24]     ; new->[0x24] = {s1, s2} = the split dir
+0x10004709c  bl    0x10214ffe8             ; the clock
+0x1000470a0  ldr   w8, [x20, #0x88]        ; arena->[0x88]   <- NOT 0x8c
+0x1000470a4  mov   w9, #0x4240
+0x1000470a8  movk  w9, #0xf, lsl #16       ; w9 = 0x000f4240 = 1,000,000
+0x1000470ac  umaddl x8, w8, w9, x0         ; x8 = clock + arena->[0x88] * 1e6
+0x1000470b4  str   x8, [x9, #0x78]         ; new->[0x78] = that absolute expiry
+```
+
+So `+0x78` is an **absolute clock expiry = `clock + arena->[0x88] * 1_000_000`**, where `arena->[0x88]` is the only term that varies. The `0x000f4240` is one million, not one thousand - the earlier "0xf4240 = 1000 ms" note had dropped the leading zero and mislabelled the unit.
+
+Consequences for the port:
+
+* The merge-back countdown for a split piece is not a fixed 30 s countdown but
+  `clock + oneArenaConstant`, and the same `+0x78` field is what
+  `sameOwnerEat` (0x10004d728) tests with `cmp x0, x8 ; b.le` before allowing the
+  merge. `AgarGoldenVectors`' `30 + mass * 0.02` is the server rule and has no
+  counterpart on this path.
+* The port's `PlayerCell.mergeTimer` is a ticked countdown while retail's `+0x78`
+  is an absolute expiry. Semantically equivalent for a single client with a stable
+  clock, and no change made - but a countdown cannot represent an expiry the server
+  sets, which the binary does.
+* The port's `splitTimer: 1.0` on both split call sites has **no counterpart** in
+  the binary. `0x100046FE8` writes `+0x24` (direction), `+0x18`/`+0x1c` (speed and
+  the parent's heading) and `+0x78` (the absolute expiry) - never a `+0x78`-adjacent
+  "split timer". The immunity is the `+0x78` expiry, so `splitTimer: 1.0` should be
+  read as that expiry and not as a second, independent timer.
+
+`0x10004615c` (the base ctor, reached from `0x100047808` reached from `0x100047778`)
+zeroes `+0x18` and `+0x1c` together (`stp xzr, xzr, [x0, #0x18]` at 0x1000461a8) and
+sets `+0x38 = NULL` (`str xzr, [x0, #0x38]` at 0x1000461b4), which is what makes the
+integrator's impulse term zero for a fresh split piece. Both confirmed.
+
+### Final state of the three reported issues
+
+| report | root cause found | fix |
+|---|---|---|
+| big border on no-skin cells | the fill pass was deleted for unskinned cells, and `-[self scale]` is `1 + 5/radius` so the inset is `10/(radius+5)` world units, not `10/(radius*zoom)` | restored the fill with the correct divisor; the contour is outward +10 pt in the 0.9 colour |
+| virus spikes not right | `calcVerticesInto:` adds the delta to **every** vertex, gated on `_drawWithVirusOutline && !isVirus` - the port gated it on parity and on `isVirus` | spike now applies to every vertex with the retail gate |
+| splitting still off | the merge overlap ratio uses the second argument's radius and a 0.01 floor; retail tries both orders; and `+0x78` is an absolute expiry, not a 1.0 s timer | retail's overlap formula in both orders; immunity tied to the real expiry |
