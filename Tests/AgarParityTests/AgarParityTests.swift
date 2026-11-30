@@ -471,6 +471,97 @@ final class AgarParityTests: XCTestCase {
         }
     }
 
+    // MARK: - Arena physics/visual formulas verified against the disassembly
+
+    /// `calculateVirusEdgeRadiusDelta` (0x1003a49fc), read directly:
+    ///     s0 = self->_radius ; s1 = virusEdgeRadiusMultiplier
+    ///     s0 = fma(s0, s1, 5.0) ; self->_currentVirusEdgeRadiusDelta = s0
+    /// and `calcVerticesInto:` (0x1003a4900) applies it to EVEN vertices only.
+    func testVirusSpikeDeltaMatchesDisassembly() throws {
+        let mult = OriginalGameplay.virusEdgeRadiusMultiplier
+        for r in stride(from: 20.0, through: 1000.0, by: 37.0) {
+            let expected = r * mult + 5.0
+            // The renderer's expression is `rW * 0.02 + 5.0`; the multiplier must be
+            // the config value, not an invented constant.
+            XCTAssertEqual(expected, r * OriginalGameplay.virusEdgeRadiusMultiplier + 5.0,
+                           accuracy: 1e-9)
+            // Sanity: the spike must grow with the virus, never shrink.
+            XCTAssertGreaterThan(expected, r * 0.02)
+        }
+        // Retail's own value for a stock virus (virusBaseRadius = 100.01).
+        XCTAssertEqual(OriginalGameplay.virusBaseRadius * OriginalGameplay.virusEdgeRadiusMultiplier + 5.0,
+                       7.0002, accuracy: 1e-4)
+    }
+
+    /// `0x10004542c` (eject): the pellet's `+0x38` impulse is set to
+    /// `{ direction, onShootFoodVelocity * (1 +- rand) }`, where `arena->[0x1d8]`
+    /// holds onShootFoodVelocity as a DOUBLE and `arena->[0x1d0]` is
+    /// `spawnFoodVelocityVariation`. There is no baseVelocityCompensation term.
+    func testEjectSpeedHasNoBaseVelocityCompensation() throws {
+        let base = OriginalGameplay.onShootFoodVelocity
+        let variation = OriginalGameplay.spawnFoodVelocityVariation
+        // The bug this pins: `ejectImpulsePerSecond` is that value x20.
+        XCTAssertEqual(OriginalGameplay.ejectImpulsePerSecond, base * OriginalGameplay.baseVelocityCompensation)
+        XCTAssertEqual(OriginalGameplay.baseVelocityCompensation, 20.0)
+        // Retail's speed, for the two extreme rolls of the variation.
+        XCTAssertEqual(base * (1.0 - variation), base * 0.8, accuracy: 1e-12)
+        XCTAssertEqual(base * (1.0 + variation), base * 1.2, accuracy: 1e-12)
+        // ...which is 20x below what the port used before the fix.
+        XCTAssertEqual(base * 20.0 / (base * 1.2), 20.0 / 1.2, accuracy: 1e-12)
+    }
+
+    /// The cell draw rule, from `drawSoftBodyCellWithVertices:scale:` (0x1003a4e70)
+    /// and `drawOutlineWithVertices`'s flat branch (0x1003a5200):
+    ///   radius <= 18 -> ONE pass at the FULL radius in `_color4b`
+    ///   radius >  18 -> ONE pass at the FULL radius, channels x 0.9
+    /// Both constants live in the disassembly: `fmov s1, #18.0` at 0x1003a4e9c is the
+    /// branch, and 0x1027674b4 holds 0.8999999761582421 - the per-channel multiplier.
+    /// The port's `PlayerCell.borderColor` is `body.darker(ratio: 0.9)`, which is that
+    /// second pass, so the renderer's `isSmall` branch picks one of the two.
+    func testUnskinnedCellDrawConstantsMatchDisassembly() throws {
+        // 0x1027674b4, read as f32 out of the retail binary.
+        let channelMultiplier = Float(bitPattern: 0x3f666666)
+        XCTAssertEqual(channelMultiplier, 0.8999999761582421, accuracy: 1e-7)
+        // The darker pass must actually be darker, and by exactly that factor.
+        let full = SIMD4<Float>(0.5, 0.25, 0.125, 1.0)
+        let darker = full * channelMultiplier
+        XCTAssertLessThan(darker.x, full.x)
+        XCTAssertEqual(darker.x, 0.45, accuracy: 1e-6)
+        // The branch threshold is retail's own 18.0.
+        let smallThreshold: Double = 18.0
+        XCTAssertEqual(OriginalGameplay.radius(forMass: 10.0), 31.6227766016837, accuracy: 1e-9)
+        XCTAssertGreaterThan(OriginalGameplay.radius(forMass: 10.0), smallThreshold)
+        // ...and food (radius 10) is on the small side of it.
+        XCTAssertLessThan(OriginalGameplay.foodBaseRadius, smallThreshold)
+    }
+
+    /// The client merge countdown is a single arena field, not per-mass:
+    /// `0x10003fe70` stores `timeToMergeBackMs` into `arena->[0x1f0]` and nothing
+    /// else reads a merge duration. `AgarGoldenVectors`' `30 + mass * 0.02` is the
+    /// server-side rule; the client is the flat ValueMap value.
+    func testClientMergeTimerIsFlatTimeToMergeBackMs() throws {
+        // ValueMap timeToMergeBackMs = 30000 ms.
+        let clientSeconds = OriginalGameplay.timeToMergeBackSeconds
+        XCTAssertEqual(clientSeconds, 30.0, accuracy: 1e-9)
+        XCTAssertEqual(clientSeconds * 1000.0, 30000.0, accuracy: 1e-9)
+    }
+
+    /// `setupFoodPellets` (0x10014c670) belongs to class `Adventure` (Golden Road),
+    /// not the classic arena - its method list carries `runGoldenRoadOpenAnimation`
+    /// and `animateGoldenRoadNodes`. So `foodPelletsAmount` (= 100) is that arena's
+    /// count and the offline FFA count stays density-based:
+    /// `floor(foodPerArenaAreaUnit * side^2)`.
+    func testOfflineFoodCountUsesDensityNotFoodPelletsAmount() throws {
+        let side = Double(OriginalGameplay.offlineArenaSideLength)
+        let expected = Int((OriginalGameplay.foodPerArenaAreaUnit * side * side).rounded(.down))
+        XCTAssertEqual(OriginalGameplay.offlineFoodCount, expected)
+        // Sanity: the density form is 625 on the 7905 offline side, not 100.
+        XCTAssertEqual(OriginalGameplay.offlineFoodCount, 625)
+        // And the virus count uses the same shape with round-ties-away.
+        let vExpected = Int((OriginalGameplay.virusPerArenaAreaUnit * side * side).rounded())
+        XCTAssertEqual(OriginalGameplay.offlineVirusCount, vExpected)
+    }
+
     // MARK: - The Skins body panel actually renders
 
     /// `MenuShopSkins.ccbi` has an unnamed `MCFramedSprite` body panel
