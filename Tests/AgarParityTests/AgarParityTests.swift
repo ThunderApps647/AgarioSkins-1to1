@@ -636,9 +636,14 @@ final class AgarParityTests: XCTestCase {
         //   ...and dangerAreaOutlineColor is OPAQUE while dangerAreaFillColor is not.
         XCTAssertEqual(byteSwap(0xff0000ff) >> 24, 0xff)
         XCTAssertEqual(byteSwap(0xff000040) >> 24, 0x40)
-        // The fill/outline pair survives the swap unchanged in hue.
-        XCTAssertEqual(byteSwap(0x00000040) >> 16, 0x0000)   // black
-        XCTAssertEqual(byteSwap(0xffffff40) >> 16, 0xffff)   // white
+        // The fill/outline pair survives the swap unchanged in hue: the RGB is in the
+        // low 24 bits AFTER the swap, because `rev w0, w0` moves the old low byte
+        // (alpha) to the top. Masking rather than shifting.
+        XCTAssertEqual(byteSwap(0x00000040) & 0xffffff, 0x000000)   // black
+        XCTAssertEqual(byteSwap(0xffffff40) & 0xffffff, 0xffffff)   // white
+        // ...and the alpha is the byte the swap put on top.
+        XCTAssertEqual(byteSwap(0x00000040) >> 24, 0x40)
+        XCTAssertEqual(byteSwap(0xffffff40) >> 24, 0x40)
     }
 
     /// `drawOutlineWithVertices:scale:` (0x1003a5064) - the body pass for any cell above
