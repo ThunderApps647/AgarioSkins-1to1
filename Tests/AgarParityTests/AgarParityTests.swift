@@ -576,15 +576,19 @@ final class AgarParityTests: XCTestCase {
 
     /// Retail's minimap palette, read out of the bundle's
     /// `Slice_Visual - Minimap.plist` (a 5-row binary plist of the same
-    /// `{key:{_value},value:{_value}}` shape as the config JSON rows). The string
-    /// format is `0xRRGGBBAA`; `dangerAreaOutlineColor = 0xff0000ff` (opaque red)
-    /// and `safeAreaOutlineColor = 0x00ff00ff` (opaque green) fix the byte order.
+    /// `{key:{_value},value:{_value}}` shape as the config JSON rows).
+    ///
+    /// `setupSafeArea` (0x1000c7044) and `setupDangerArea` (0x1000c7134) both finish
+    /// with `bl #0x1000b53a0`, which parses the hex string and then executes
+    /// **`rev w0, w0`** - a 32-bit byte reversal. So the stored ARGB int is the plist
+    /// string byte-swapped, and reading the plist big-endian gets the alpha and the
+    /// blue channel backwards. That is exactly the error the earlier reading made.
     ///
     /// The port used an invented `mcfs-gray` frame at 0.42 opacity and a white
     /// 0.18 grid - none of these five values - so the whole minimap surface was
     /// off, and it matched no retail colour at all.
     func testMinimapPaletteMatchesSliceVisualPlist() throws {
-        // The five raw strings, verbatim from the plist.
+        // The five raw plist strings, verbatim.
         let raw: [(String, UInt32)] = [
             ("minimapFillColor",       0x00000040),
             ("minimapOutlineColor",    0xffffff40),
@@ -592,27 +596,49 @@ final class AgarParityTests: XCTestCase {
             ("dangerAreaOutlineColor", 0xff0000ff),
             ("safeAreaOutlineColor",   0x00ff00ff),
         ]
-        for (_, v) in raw {
-            // The last byte is always the alpha; the high 24 are RGB.
-            let (r, g, b, a) = (v >> 24 & 0xff, v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff)
-            XCTAssertLessThanOrEqual(v >> 24, 0xff)
+        // `rev w0, w0` - reverse all four bytes.
+        func byteSwap(_ w: UInt32) -> UInt32 {
+            ((w & 0xff) << 24) | ((w >> 8 & 0xff) << 16) | ((w >> 16 & 0xff) << 8) | (w >> 24 & 0xff)
+        }
+        // Expected ARGB after the swap, from the disassembly at 0x1000b53a0.
+        let expected: [UInt32: UInt32] = [
+            0x00000040: 0x40000000,   // A=64 R=0   G=0   B=0    black
+            0xffffff40: 0x40ffffff,   // A=64 R=255 G=255 B=255 white
+            0xff000040: 0x400000ff,   // A=64 R=0   G=0   B=255 BLUE
+            0xff0000ff: 0xff0000ff,   // A=255 R=0  G=0   B=255 opaque BLUE
+            0x00ff00ff: 0xff00ff00,   // A=255 R=0  G=255 B=0   opaque GREEN
+        ]
+        for (name, v) in raw {
+            let swapped = byteSwap(v)
+            guard let want = expected[v] else {
+                XCTFail("\(name): unlisted plist value 0x\(String(v, radix: 16))")
+                continue
+            }
+            XCTAssertEqual(swapped, want, "\(name): rev w0,w0 mismatch")
+
+            // Decompose the swapped word as ARGB and check each byte is in range.
+            let a = (swapped >> 24) & 0xff
+            let r = (swapped >> 16) & 0xff
+            let g = (swapped >> 8) & 0xff
+            let b = swapped & 0xff
             XCTAssertLessThanOrEqual(a, 0xff)
-            // Every value in this slice has alpha in the low byte, and the three
-            // 0x40 ones are exactly 64/255 = 0.25098.
-            if v & 0xff == 0x40 {
+            XCTAssertLessThanOrEqual(r, 0xff)
+            XCTAssertLessThanOrEqual(g, 0xff)
+            XCTAssertLessThanOrEqual(b, 0xff)
+            // 64/255 is exactly what the three translucent entries carry.
+            if a == 0x40 {
                 XCTAssertEqual(Double(a) / 255.0, 0.25098039215686274, accuracy: 1e-12)
             }
-            _ = (r, g, b)
         }
-        // 0xff0000ff and 0x00ff00ff are opaque, which is what pins RRGGBBAA over
-        // AARRGGBB: an alpha-prefixed reading would make them (alpha=255, rgb=red)
-        // and (alpha=255, rgb=green) - i.e. the same pair - so check both orderings
-        // agree on the *hue* and only differ on which byte is alpha.
-        XCTAssertEqual(0xff0000ff >> 24 & 0xff, 0xff)   // red
-        XCTAssertEqual(0x00ff00ff & 0xff, 0xff)        // ...and this one is green
-        // The fill/outline pair of the minimap itself.
-        XCTAssertEqual(0x00000040 >> 24, 0x00)          // black
-        XCTAssertEqual(0xffffff40 >> 24, 0xff)          // white
+        // The two that fix the earlier misreading:
+        //   dangerArea is BLUE (0xff in the low byte), not red.
+        XCTAssertEqual(byteSwap(0xff000040) & 0xff, 0xff)
+        //   ...and dangerAreaOutlineColor is OPAQUE while dangerAreaFillColor is not.
+        XCTAssertEqual(byteSwap(0xff0000ff) >> 24, 0xff)
+        XCTAssertEqual(byteSwap(0xff000040) >> 24, 0x40)
+        // The fill/outline pair survives the swap unchanged in hue.
+        XCTAssertEqual(byteSwap(0x00000040) >> 16, 0x0000)   // black
+        XCTAssertEqual(byteSwap(0xffffff40) >> 16, 0xffff)   // white
     }
 
     /// `drawOutlineWithVertices:scale:` (0x1003a5064) - the body pass for any cell above
