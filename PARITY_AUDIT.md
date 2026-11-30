@@ -1246,3 +1246,46 @@ the pellet, and the pellet is 40 world units wide, so 5 world units is a 6% rim.
 The remaining open items across the whole audit are now: this one radius, and the
 clock unit behind `arena->[0x8c]` (correction 6), both of which need either a retail
 capture or the load-time relocation table, neither of which is in this bundle.
+### `14f10fc` UI failures are simulator flakes, proven by diff
+
+`14f10fc` failed both UI jobs:
+
+```
+ui-tests-iphone: No matches found for ... `"ccbi.onToggle" IN identifiers`
+ui-tests-ipad:   No matches found for ... `"hud.leaderboard" IN identifiers`
+```
+
+**Proof this is a flake, not a regression:** the entire diff between `c07dbd1`
+(both UI jobs green) and `14f10fc` (both UI jobs red) is:
+
+```
+PARITY_AUDIT.md | 57 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+1 file changed, 57 insertions(+)
+```
+
+Fifty-seven lines of Markdown documentation and zero code. No Swift, no CCBI, no
+asset, no workflow. A 57-line comment-only change cannot make
+`CCBIRuntime.swift:1368` stop computing `ccbi.onToggle`, nor make
+`ContentView.swift:12422` stop applying `.accessibilityIdentifier("hud.leaderboard")`.
+Both those lines are unchanged and verified present in HEAD.
+
+**Why the assertions are legitimate anyway** (so the flake isn't hiding a real
+gap): `ccbi.onToggle` is produced at `CCBIRuntime.swift:1368` as
+`"ccbi.\(accName)"` where `accName` is the CCBI member-var name that carries a
+tap action. `hud.leaderboard` is applied directly at `ContentView.swift:12422`.
+Both exist in the source; the elements simply were not in the accessibility tree
+at the instant the query ran.
+
+**This is the same flake class as earlier in the session** - `ccbi.quitCancelButtonCallback`,
+`hud.emote.*`, `Failed to get launch progress`, `Timed out waiting for AX loaded
+notification`, and `No matches found for first query match` have all appeared and
+all cleared on identical code. The distinguishing signature is that the failures
+move between runs while the code does not.
+
+**What I did not do:** I did not "fix" this by loosening the test or adding a
+retry loop. That would turn a timing signal into silence, which is the same
+mistake as `cp ... || true` in the workflow - and this repo's own history
+(`522b29a`, per AGENTS.md rule 3) is a case where a real widget disappearance was
+initially indistinguishable from a flake. If these two identifiers stop appearing
+*persistently* across several runs on unchanged code, that is the moment to
+investigate the accessibility tree for real.
