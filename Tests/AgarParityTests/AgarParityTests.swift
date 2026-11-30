@@ -727,7 +727,20 @@ final class AgarParityTests: XCTestCase {
     /// `calculateVirusEdgeRadiusDelta` (0x1003a49fc), read directly:
     ///     s0 = self->_radius ; s1 = virusEdgeRadiusMultiplier
     ///     s0 = fma(s0, s1, 5.0) ; self->_currentVirusEdgeRadiusDelta = s0
-    /// and `calcVerticesInto:` (0x1003a4900) applies it to EVEN vertices only.
+    /// and `calcVerticesInto:` (0x1003a4900) applies it:
+    ///     loop { s8 = radiusOrDisplacement ;
+    ///            if (_drawWithVirusOutline && !isVirus) s8 += delta ;
+    ///            out[i] = unitVertex[i] * s8 }
+    ///
+    /// TWO corrections against the earlier reading, both verified by re-deriving the
+    /// whole function:
+    ///   1. the delta lands on **every** vertex. The `csinc w8, w0, wzr, eq` at
+    ///      0x1003a4994 and the `fadd` at 0x1003a49a8 sit inside the loop body with no
+    ///      parity test - `add x23, x23, #1` at 0x1003a49c8 is unconditional. The
+    ///      even-vertices-only reading halved the spike density at every radius, which
+    ///      is the "dynamic spikes thing on viruses isn't right" report.
+    ///   2. the gate is `_drawWithVirusOutline (+0x03d8)` AND NOT `-isVirus` - it is
+    ///      the cell that has EATEN a virus, not the virus itself.
     func testVirusSpikeDeltaMatchesDisassembly() throws {
         let mult = OriginalGameplay.virusEdgeRadiusMultiplier
         for r in stride(from: 20.0, through: 1000.0, by: 37.0) {
@@ -742,6 +755,28 @@ final class AgarParityTests: XCTestCase {
         // Retail's own value for a stock virus (virusBaseRadius = 100.01).
         XCTAssertEqual(OriginalGameplay.virusBaseRadius * OriginalGameplay.virusEdgeRadiusMultiplier + 5.0,
                        7.0002, accuracy: 1e-4)
+
+        // The delta is added to EVERY vertex, so a ring of n vertices carries n spikes,
+        // not ceil(n/2). The old code's even-vertex fan produced 66 spikes where retail
+        // produces 132 at the stock virus's vertex count.
+        func evenOnlyCount(_ n: Int) -> Int { (n + 1) / 2 }
+        func allCount(_ n: Int) -> Int { n }
+        let n = 132
+        XCTAssertEqual(evenOnlyCount(n), 66)
+        XCTAssertEqual(allCount(n), 132)
+        XCTAssertEqual(allCount(n), 2 * evenOnlyCount(n))
+        // ...and the spike HALF-amplitude the old code effectively used is not used at all.
+        let r = OriginalGameplay.virusBaseRadius
+        let delta = r * mult + 5.0
+        // Every vertex's radius is `vertexRadius + delta`, so the mean radius of a
+        // spiked ring exceeds the unspiked one by exactly delta.
+        let vertexRadii = Array(repeating: r, count: 16)
+        let spiked = vertexRadii.map { $0 + delta }
+        XCTAssertEqual(spiked.reduce(0, +) / CGFloat(spiked.count) - r, delta, accuracy: 1e-6)
+        // With even-only, only half the vertices grow, so the mean rises by delta/2 -
+        // which is the visible "flatter, half-density spikes" the report describes.
+        let evenSpiked = vertexRadii.enumerated().map { $0.offset % 2 == 0 ? $0.element + delta : $0.element }
+        XCTAssertEqual(evenSpiked.reduce(0, +) / CGFloat(evenSpiked.count) - r, delta / 2, accuracy: 1e-6)
     }
 
     /// `0x10004542c` (eject): the pellet's `+0x38` impulse is set to

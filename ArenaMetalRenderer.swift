@@ -482,7 +482,15 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
             let vx = Float(v.x)
             let vy = Float(v.y)
             let len = max(0.0001, hypotf(vx, vy))
-            let spike = (isVirus && (i & 1) == 0) ? virusSpikeDeltaWorld : 0.0
+            // `calcVerticesInto:` (0x1003a4900) applies the virus edge delta to EVERY vertex,
+            // not every other one - and only when `_drawWithVirusOutline` (+0x03d8) is set
+            // AND `-isVirus` returns 0 (`csinc w8, w0, wzr, eq` at 0x1003a4994). The
+            // even-vertex-only reading came from an earlier pass and made the spike
+            // half as dense as retail's at every radius, which is the "dynamic spikes
+            // thing on viruses isn't right" report. `isVirus` is the ivar gate here
+            // because `setVirusOutline:` (0x1003a4644) is what flips the ivar, so a real
+            // virus has it clear and the outline branch is for the cell that EATS one.
+            let spike = (!isVirus && virusSpikeDeltaWorld > 0) ? virusSpikeDeltaWorld : 0.0
             let totalOffset = (radiusOffsetWorld + spike) * zoomPx
             pts[i] = SIMD2<Float>(cx + vx * zoomPx * fanScale + (vx / len) * totalOffset * fanScale,
                                   cy + vy * zoomPx * fanScale + (vy / len) * totalOffset * fanScale)
@@ -529,37 +537,16 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
         }
     }
 
-    /// drawFillingWithVertices on a virus: the spiked vertices are scaled uniformly by
-    /// (r - 10) / r after calculateVirusEdgeRadiusDelta has been applied.
-    private func appendScaledVirusFan(cx: Float, cy: Float, verts: [CGPoint], zoomPx: Float, scale: Float, spikeDeltaWorld: Float, color: SIMD4<Float>) {
-        let n = verts.count
-        guard n >= 6 else { return }
-        let center = SolidVertex(pixelPos: SIMD2<Float>(cx, cy), color: color)
-        var pts = [SIMD2<Float>](repeating: .zero, count: n)
-        for i in 0..<n {
-            let v = verts[i]
-            let vx = Float(v.x)
-            let vy = Float(v.y)
-            let len = max(0.0001, hypotf(vx, vy))
-            let spike = (i & 1) == 0 ? spikeDeltaWorld : 0.0
-            let rr = (len + spike) * scale * zoomPx * fanScale
-            pts[i] = SIMD2<Float>(cx + (vx / len) * rr, cy + (vy / len) * rr)
-        }
-        for i in 0..<n {
-            let next = (i + 1) % n
-            solidBuf.append(center)
-            solidBuf.append(SolidVertex(pixelPos: pts[i], color: color))
-            solidBuf.append(SolidVertex(pixelPos: pts[next], color: color))
-        }
-    }
-
     private func appendVirusFan(cx: Float, cy: Float, radiusWorld: Float, zoomPx: Float, pointCount: Int, radiusOffsetWorld: Float, spikeDeltaWorld: Float, color: SIMD4<Float>) {
         let count = max(12, pointCount & ~1)
         let ring = trigRing(count: count)
         let center = SolidVertex(pixelPos: SIMD2<Float>(cx, cy), color: color)
         var pts = [SIMD2<Float>](repeating: .zero, count: count)
         for i in 0..<count {
-            let spike = (i & 1) == 0 ? spikeDeltaWorld : 0.0
+            // Every vertex, per `calcVerticesInto:` 0x1003a49a0. `appendVirusFan` forces an
+            // even count (`pointCount & ~1`) only because `trigRing` caches by count -
+            // the spike itself is not parity-gated.
+            let spike = spikeDeltaWorld
             let rPx = max(1.0, (radiusWorld + radiusOffsetWorld + spike) * zoomPx * fanScale)
             pts[i] = SIMD2<Float>(cx + ring[i].cos * rPx, cy + ring[i].sin * rPx)
         }

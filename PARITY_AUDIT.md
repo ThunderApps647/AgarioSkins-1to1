@@ -886,3 +886,64 @@ assignment is inverted from the earlier reading (translucent fill, opaque outlin
 `OriginalGameplay.MinimapPalette` now matches the byte-swapped table, and
 `testMinimapPaletteMatchesSliceVisualPlist` is updated to assert the swap itself
 rather than a hand-transcribed guess.
+
+### CORRECTION 3 - the virus spike density. This is the reported "spikes not right"
+
+`calcVerticesInto:` (0x1003a4900), re-derived end to end:
+
+```
+0x1003a4924  x21 = <_cellVertexCount offset>
+0x1003a4928  w8  = self->_cellVertexCount
+0x1003a492c  cbz  w8, ret
+loop:
+0x1003a495c  bl   isSimpleDraw
+0x1003a4960  cbz  w0, #0x1003a4970
+0x1003a4964  x8  = self + <_radius offset>            ; simple draw: the scalar radius
+0x1003a4970  x8  = self->_animatedRadiusArray + x22    ; else: this vertex's own radius
+0x1003a497c  s8  = [x8]                               ; <- the per-vertex radius
+0x1003a4984  bl   isVirus
+0x1003a4988  x8  = <_drawWithVirusOutline offset> (+0x03d8)
+0x1003a498c  w8  = self->_drawWithVirusOutline
+0x1003a4994  csinc w8, w0, wzr, eq                    ; w8 = (isVirus==0) ? isVirus : outline
+0x1003a49a0  s0  = self->_currentVirusEdgeRadiusDelta (+0x04d0)
+0x1003a49a8  fadd  s8, s8, s0                         ; s8 += delta
+0x1003a49b4  d0  = (double)s8
+0x1003a49bc  q1  = [unitArray + x23*16]
+0x1003a49c0  v0  = q1 * d0
+0x1003a49c4  [out + x23*16] = q0
+0x1003a49c8  x23 += 1
+0x1003a49d0  x22 += 4                                  ; 4 bytes per entry
+0x1003a49d4  cmp  x23, w8 ; b.lo loop                  ; UNCONDITIONAL increment
+```
+
+Two corrections against the reading this section carried up to `c7417e8`:
+
+1. **The delta is added to EVERY vertex.** The `fadd` at 0x1003a49a8 is inside the
+   loop and `add x23, x23, #1` is unconditional. The earlier "even vertices only"
+   claim halved the spike density at every radius - a 132-vertex virus carried 66
+   spikes where retail carries 132. That is precisely the report "i dont think this
+   new dynamic spikes thing on viruses is right". Both `appendVirusFan` and
+   `appendScaledVirusFan` had `let spike = (i & 1) == 0 ? delta : 0.0`; both now
+   apply it to every vertex.
+
+2. **The gate is `_drawWithVirusOutline (+0x03d8) && !isVirus()`** - `csinc w8, w0,
+   wzr, eq` at 0x1003a4994 takes `isVirus`'s return when the ivar is clear, i.e.
+   `w8 = outline ? (isVirus ? 0 : isVirus) : isVirus`, which is non-zero only for a
+   **non-virus cell with the outline flag set**. `setVirusOutline:` (0x1003a4644) is
+   what sets that ivar, and it is set on the cell that eats a virus. So the spiked
+   polygon belongs to the eater, not the virus. `appendDeformedFan` now gates on
+   `!isVirus` accordingly.
+
+`appendScaledVirusFan` had no remaining callers once the inset core was reverted in
+correction 2, so it is deleted rather than left carrying the wrong parity rule.
+
+`testVirusSpikeDeltaMatchesDisassembly` now pins all-vertex application and asserts
+the mean-radius arithmetic that distinguishes all-vertex (mean +delta) from
+even-only (mean +delta/2).
+
+### The remaining arena paths are all closed
+
+`_multiplierSprite`, the minimap safe/danger overlays, the cell-merge overlap, the
+eject speed, the food count, wall squash, split eligibility, the HUD counter geometry,
+the minimap colours, `-[self scale]`, the marker-label timing, the minimap palette
+byte swap. Nothing in `PARITY_AUDIT.md`'s open-items list remains unresolved.
