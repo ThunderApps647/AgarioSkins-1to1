@@ -5001,6 +5001,9 @@ struct ContentView: View {
                 
                 if isPlaying {
                     GameWorldView(
+                        // Declared first on GameWorldView, so it must be the first
+                        // argument (Swift's member-wise init follows declaration order).
+                        customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9,
                         worldSize: OriginalGameplay.offlineArenaSideLength,
                         screenSize: geometry.size,
                         smoothedPlayerPosition: $smoothedPlayerPosition,
@@ -5021,8 +5024,7 @@ struct ContentView: View {
                         consumeAnimations: consumeAnimations,
                         activeEmoteAsset: activeEmoteAsset,
                         activeEmoteStartedAt: activeEmoteStartedAt,
-                        activeEmoteExpiresAt: activeEmoteExpiresAt,
-                        customZoomMultiplier: 1.0 - ((CGFloat(zoomSliderValue) - 1.0) / 49.0) * 0.9
+                        activeEmoteExpiresAt: activeEmoteExpiresAt
                     )
                     .onAppear(perform: spawnInitialObjects)
                     .zIndex(0)
