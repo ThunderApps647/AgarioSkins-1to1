@@ -1678,7 +1678,12 @@ final class SkinGameplayPaletteCache {
             let palette = SkinGameplayPalette(
                 ejectedMassColor: Color(hex: hex),
                 ejectedMassBorderColor: Color(hex: Self.shade(hex, factor: 0.72)),
-                borderColor: Color(hex: Self.shade(hex, factor: 0.86)))
+                // drawOutlineWithVertices' flat branch (0x1003a5200) multiplies every
+                // `_color4b` channel by 0.9 (0x1027674b4 = 0.8999999761582421) for the
+                // outer contour and by 0.51 for the inner one, so `borderColor` is the
+                // 0.9 rim. It was 0.86, which made every unskinned cell read ~4% darker
+                // than retail.
+                borderColor: Color(hex: Self.shade(hex, factor: 0.9)))
             cache[skinName] = palette
             return palette
         }

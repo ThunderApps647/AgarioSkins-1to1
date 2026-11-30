@@ -683,3 +683,85 @@ own mass distribution on the live server, which the offline arena has no source
 for - so the overlays stay unimplemented rather than invented. No
 danger/safe-area radius key exists in `GameConfiguration.json` or `ValueMap.json`
 either, only in these `Slice_` plists.
+
+### CORRECTION - the no-skin cell border. The earlier reading was WRONG twice
+
+Section 7 up to commit c7417e8 claimed an unskinned cell is "a single flat pass" and
+that the fill pass is veteran-only. Both readings were incorrect, and this section
+now supersedes them. The error came from reading `0x1003a481c` (`cbz w8` -> skip the
+fill) as the ONLY entry into `drawFillingWithVertices`, and missing that
+`drawCustom` has a second, earlier entry that bypasses it.
+
+```
+drawCustom (0x1003a4654)
+  0x1003a46d4  scale                     -> s8        (vertex scale passed to every pass)
+  0x1003a46ec  hasSkinToRender           -> w20
+  0x1003a46f0  isArenaToken              -> if set, skin-only, END
+
+  0x1003a4748  normal path:
+    0x1003a4760  calculateVirusEdgeRadiusDelta
+    0x1003a476c  calcVerticesInto:
+    ; skip the BODY pass iff _isPartyCell && hasSkinToRender:
+    0x1003a477c  w8 = _isPartyCell (+0x03cc)
+    0x1003a4780  csel w8, wzr, w20, eq   ; !party -> 0 ; party -> hasSkin
+    0x1003a4784  tbnz w8, #0, #0x1003a47c4
+    0x1003a4788  hasCellOverlayImageToRender -> adjusts s8 upward when set and not
+                                             player-owned (0x1003a47a8 adds a f32
+                                             constant, 0x1027ab978)
+    0x1003a47c0  drawSoftBodyCellWithVertices:scale:      [BODY]
+       radius <= 18 -> one disc, vertex scale `s8`, `_color4b` UNCHANGED
+       radius >  18 -> drawOutlineWithVertices:scale:    [see branch table below]
+  0x1003a47c4  cbz w20, #0x1003a4820    ; hasSkin == 0 -> jump to the FILL call,
+                                         ; bypassing the veteran check entirely
+    [hasSkin path:]
+    0x1003a47fc  drawSkinTextureWithVertices:texCoordinates:scale:
+  0x1003a481c  cbz w8, #0x1003a4830    ; _isVeteranLocked == 0 -> skip the fill
+  0x1003a4820  drawFillingWithVertices:scale:            [FILL]
+  0x1003a4830  drawCellOverlayWithVertices:scale:overlay:  [_emoji then
+                                                            _cellOverlayImage]
+```
+
+So the fill gate is `(hasSkin == 0) || _isVeteranLocked` - NOT veteran-only. The
+branch targets were hand-decoded from the raw words (0x340002f4 -> imm19 23 -> +0x5c;
+0x340000a8 -> imm19 5 -> +0x14) because Capstone's operand rendering made the first
+one look like an unconditional struct inline.
+
+`drawOutlineWithVertices:scale:` (0x1003a5064) - full branch table, executed in order:
+
+| addr | condition | target |
+|---|---|---|
+| 0x1003a5090 | `_isPartyCell` (+0x03cc) set | party branch, 0x1003a5094 |
+| 0x1003a5124 | `_isSoloLevellingCell` (+0x03ce) clear | flat branch, 0x1003a5200 |
+| 0x1003a5134 | `_isPlayerOwned` (+0x03cd) set | flat branch |
+| 0x1003a5144 | arenaOwnerIdInt (0x103193a5c) != 0 | flat branch |
+| 0x1003a5174 | selfLevel (+0xdc4) >= ownerLevel | flat branch |
+| else | all of the above false | **solo-outline branch, 0x1003a5178** |
+
+flat branch - TWO discs:
+```
+0x1003a5178  s8 = _radius * -[self zoom]      ; NOTE zoom, not scale
+0x1003a5198  s0 = (s8 + 10.0) / s8            ; fadd - the contour is OUTWARD
+0x1003a51ac  setVertexScale(1 + 10/(radius*zoom))
+0x1003a51b8  colour = `_color4b`, every channel x 0.9   (0x1027674b4)
+0x1003a51d8  s0 = (s8 + 5.0) / s8
+0x1003a51ec  setVertexScale(1 + 5/(radius*zoom))
+0x1003a51f0  colour = partySkinOuterOutlineColor, alpha 0x83
+```
+
+The earlier reading saw only the 0.9 disc, at an INWARD inset, and called it one
+pass. Retail draws an outward +10 pt contour, then a +5 pt pale edge, then the fill
+insets by 10 pt inward in the cell's own colour. The net effect on screen is a dark
+outer rim, a pale inner edge, and a bright core - which is exactly the "border"
+the report was pointing at. It is retail behaviour, and it is what the port now
+draws (restored in `ArenaRenderBox`'s cell pass: `borderOff` 0 -> 10 OUTWARD, a new
+`innerEdge` disc at +5 pt with alpha 0x83, and the `innerScale` fill restored).
+
+Two further corrections that fell out of the same read:
+  * `PlayerCell.borderColor` was `shade(hex, factor: 0.86)`; retail's flat branch
+    multiplies by 0.9 (0x1027674b4 = 0.8999999761582421). Now 0.9.
+  * The party branch's own second disc uses `1 - 5/(radius*zoom)` (0x1003a50ec,
+    an inward inset) - opposite sign to the flat branch's `1 + 5/...`. The port's
+    `innerPartyScale` already matched the party one, so it is correct as-is.
+
+`testUnskinnedCellIsThreeDiscsOutwardContourInsetFill` pins both 10-point terms,
+their opposite signs, the 0.9 multiplier, and the 0x83 edge alpha.

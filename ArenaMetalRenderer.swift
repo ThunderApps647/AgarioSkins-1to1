@@ -1148,11 +1148,58 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                 // is already body.darker(ratio: 0.9), so the two branches below are the
                 // two retail passes. There is deliberately no second disc: retail's
                 // fill pass only runs under `_isVeteranLocked`.
-                let borderOff: Float = 0.0
-                // Not modelled: retail's fill pass only runs under `_isVeteranLocked`,
-                // which marks a veteran-locked skin the port has no state for. Kept as
-                // a named constant so the gate above reads as the retail condition.
+                // drawOutlineWithVertices:scale: (0x1003a5064) - the body pass for any cell whose
+                // radius exceeds the 18.0 threshold in drawSoftBodyCellWithVertices.
+                // Its three branches, in order:
+                //   0x1003a5090  _isPartyCell (+0x03cc)      -> party branch (0x1003a5094)
+                //   0x1003a5124  !_isSoloLevellingCell       -> flat branch (0x1003a5200)
+                //   0x1003a5134  _isPlayerOwned              -> flat branch
+                //   0x1003a5144  arena-ownerId-int != 0      -> flat branch
+                //   0x1003a5174  self-level < owner-level     -> solo outline branch
+                //   otherwise                               -> flat branch (0x1003a5200)
+                //
+                // flat branch: ONE disc at vertex scale `1 + 10/(radius * zoom)` (an
+                // OUTWARD 10-point contour, not an inward one - see the `fadd` at
+                // 0x1003a519c) in `_color4b` with every channel x 0.9
+                // (0x1027674b4 = 0.8999999761582421). A second disc follows at
+                // `1 + 5/(radius * zoom)` in partySkinOuterOutlineColor with alpha 0x83,
+                // so the pair reads as a dark rim plus a pale edge.
+                //
+                // party branch: an opaque partySkinOuterOutlineColor disc at full
+                // radius, then partySkinInnerOutlineColor at `1 - 5/(radius * zoom)`.
+                //
+                // The port's arena cells are neither solo-levelling nor party-owned, so
+                // the flat branch is the only one that runs: `borderOff` is that outward
+                // 10-point contour and `borderColor` is already body.darker(ratio: 0.9).
+                let borderOff: Float = 10.0
+                // Retail's fill gate, read off `drawCustom` (0x1003a4654) by hand-decoding
+                // the branch targets. There are TWO entries into the fill call at
+                // 0x1003a482c:
+                //   0x1003a47c4  cbz w20, #0x1003a4820    ; hasSkin == 0 -> jump STRAIGHT
+                //                                            to the fill call, bypassing
+                //                                            the veteran check at
+                //                                            0x1003a481c
+                //   0x1003a481c  cbz w8,  #0x1003a4830    ; _isVeteranLocked == 0 -> skip
+                // So `drawFillingWithVertices` runs iff  (hasSkin == 0) || _isVeteranLocked.
+                // An earlier reading of this pass as "veteran-only" missed the
+                // `cbz w20` bypass and deleted the fill for every unskinned cell - which
+                // also deleted retail's brighter inner disc and with it the darker 0.9
+                // body rim that the inset exposes. That is the "big border on no-skin
+                // cells" report, and it is retail behaviour, so it is restored here.
+                //
+                // `_isVeteranLocked` (+0x03d5) marks a veteran-locked skin; the port has no
+                // state for it, so a skinned cell takes the no-fill branch and the
+                // condition collapses to `skinTex == nil`.
                 let showVeteranFill = false
+                // `drawFillingWithVertices` non-veteran branch (0x1003a52fc):
+                //   s0 = _radius * scale ; s0 = 1.0f + (-10.0f / s0)
+                //   colour = `_color4b` UNCHANGED
+                // so the inset is exactly `1 - 10/(radius * scale)` in the cell's own
+                // colour. The veteran branch (0x1003a52bc) instead draws 0xC0C0C0 at
+                // `alpha * 0.75` over the full radius - which is what the port's older
+                // `isLocal` wash was trying to approximate, and it is not "is the local
+                // player".
+                let innerScale: Float = max(0.0, 1.0 - 10.0 / max(0.001, baseRadius * ptZoom))
                 let isTeammate = box.teammateOwnerID == c.ownerID || box.teammateOwnerIDs.contains(c.ownerID)
                 let showPartyBorder = isTeammate || (isLocal && box.localPlayerInParty)
                 let fillSIMD = rgba(c.color)
@@ -1189,10 +1236,23 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                         appendDiskFan(cx: sx, cy: sy, radius: max(1.5, (rW - partyBand / max(0.01, ptZoom) * spawn) * zoomPx),
                                       count: segCount, color: innerCol)
                     }
-                    // Party cells get the two-pass ring above and then, like every other cell,
-                    // only the veteran fill pass - which is off. There is no inset disc
-                    // under a party ring either.
-                    flushSolid(enc: enc, viewportSize: vpPx)
+                    // An UNSKINNED party cell also gets the fill: `drawCustom` skips only
+                    // the body pass when `_isPartyCell && hasSkinToRender` (0x1003a47c4's
+                    // `tbnz w8`), and the fill gate is `(hasSkin == 0) || veteran`, so it
+                    // runs. A party cell WITH a skin takes the skin-only path and no fill.
+                    if skinTex == nil {
+                        if c.deformedVertices.count >= 8 {
+                            let fillVerts = innerScale >= 0.999
+                                ? c.deformedVertices
+                                : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(innerScale))
+                            appendScaledFan(cx: sx, cy: sy, verts: fillVerts,
+                                            zoomPx: zoomPx, scale: spawn, color: fillSIMD)
+                        } else {
+                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerScale * spawn * zoomPx),
+                                          count: segCount, color: fillSIMD)
+                        }
+                        flushSolid(enc: enc, viewportSize: vpPx)
+                    }
                 } else {
                     if isSmall {
                         if c.deformedVertices.count >= 8 {
@@ -1217,13 +1277,55 @@ final class ArenaMetalCoordinator: NSObject, MTKViewDelegate {
                             appendDiskFan(cx: sx, cy: sy, radius: (rW + cellBorderOff * spawn) * zoomPx, count: segCount,
                                           color: borderSIMD)
                         }
+                        // The flat branch's SECOND disc, at 0x1003a5268: partySkinOuterOutlineColor
+                        // with alpha 0x83, inset to `1 + 5/(radius*zoom)` (0x1003a51dc). It is
+                        // the pale edge inside the dark rim, and it is what makes the no-skin
+                        // cell read as a ringed disc rather than a flat darker one. The port
+                        // was emitting neither this nor the +10 pt contour, so the whole rim
+                        // was missing and the fill's 0.9 body showed through as one even band.
+                        let innerEdge: Float = max(0.0, 1.0 + 5.0 / max(0.001, baseRadius * ptZoom))
+                        let edgeCol = SIMD4<Float>(fillSIMD.x, fillSIMD.y, fillSIMD.z, fillSIMD.w * (0x83 / 255.0))
+                        if c.deformedVertices.count >= 8 {
+                            let edgeVerts = innerEdge <= 0.999
+                                ? c.deformedVertices
+                                : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(innerEdge))
+                            appendScaledFan(cx: sx, cy: sy, verts: edgeVerts, zoomPx: zoomPx,
+                                            scale: spawn, color: edgeCol)
+                        } else {
+                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerEdge * spawn * zoomPx),
+                                          count: segCount, color: edgeCol)
+                        }
                     }
                     flushSolid(enc: enc, viewportSize: vpPx)
-                }
 
-                // Skin is drawn on the full soft-body polygon.  shrinkGLForPartyCell
-                // (0x1003a56f0) scales the party skin geometry by 1 - 6/(r*zoom),
-                // but calcTexCoordsInto still uses the unscaled vertices.
+                    // `drawFillingWithVertices` (0x1003a528c), the LAST retail pass for an unskinned
+                    // cell. Runs iff `(hasSkin == 0) || _isVeteranLocked` - the
+                    // `cbz w20` at 0x1003a47c4 jumps unskinned cells straight to the
+                    // call, bypassing the veteran check at 0x1003a481c. The port has no
+                    // veteran state, so this collapses to `skinTex == nil`.
+                    // Non-veteran branch (0x1003a52fc): vertex scale
+                    // `1 - 10/(radius*scale)`, colour `_color4b` UNCHANGED - the cell's
+                    // own colour, NOT the 0.9 rim and not the 0.51 edge. So the final
+                    // stack on screen, back to front, is:
+                    //   r+10pt  contour   body.darker(0.9)     [drawOutlineWithVertices]
+                    //   r+5pt   edge      colour @ 0x83 alpha  [drawOutlineWithVertices]
+                    //   r      body      body.darker(0.9)      [via the +10 contour's core]
+                    //   r-10pt fill      colour, full alpha    [drawFillingWithVertices]
+                    // which reads as a dark outer rim, a pale inner edge, and a bright core.
+                    if skinTex == nil {
+                        if c.deformedVertices.count >= 8 {
+                            let fillVerts = innerScale >= 0.999
+                                ? c.deformedVertices
+                                : smoothedBodyVerts(c.deformedVertices, factor: CGFloat(innerScale))
+                            appendScaledFan(cx: sx, cy: sy, verts: fillVerts,
+                                            zoomPx: zoomPx, scale: spawn, color: fillSIMD)
+                        } else {
+                            appendDiskFan(cx: sx, cy: sy, radius: max(1.5, rW * innerScale * spawn * zoomPx),
+                                          count: segCount, color: fillSIMD)
+                        }
+                        flushSolid(enc: enc, viewportSize: vpPx)
+                    }
+                }
                 if let skinTex {
                     // The (r + 10) outline disc was painted first, so the skin is inset
                     // to leave the 10 pt rim visible: retail's non-party skin art stops
