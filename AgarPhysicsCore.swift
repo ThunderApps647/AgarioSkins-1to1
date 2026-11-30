@@ -335,10 +335,13 @@ enum AgarPhysicsCore {
             }
 
             // 1. SoftBodyCellView::calcDisplacements (`0x1003a5c34`): random jelly impulse + 0.7 damping + 3-tap smooth
+            // Retail's constants: the impulse is `rand01() - 0.5` (a flat +/-0.5,
+            // normalised by 1/2147483647 at 0x1003a5c7c) and the damping is 0.7 over
+            // the WHOLE `cur + jitter` term (0.699999988079071 at 0x1027666d0). There is
+            // no radius-dependent amplitude in the binary.
             var rawDisp = cells[i].vertexDisplacements
-            let noiseAmp: CGFloat = visualRadius > 18.0 ? 0.5 : 0.15
             for k in 0..<cellVertexCount {
-                let jitter = (CGFloat.random(in: -0.5...0.5) * noiseAmp) * stepScale
+                let jitter = CGFloat.random(in: -0.5...0.5)
                 let next = min(CGFloat(10.0), max(CGFloat(-10.0), rawDisp[k] + jitter)) * wobbleDecay
                 rawDisp[k] = next
             }
@@ -466,7 +469,9 @@ enum AgarPhysicsCore {
 
             var rawDisp = viruses[i].vertexDisplacements
             for k in 0..<vCount {
-                let jitter = (CGFloat.random(in: -0.5...0.5) * 0.45) * stepScale
+                // Same retail impulse as cells: a flat +/-0.5 with 0.7 damping over the
+                // whole `cur + jitter` term. `calcDisplacements` is shared code.
+                let jitter = CGFloat.random(in: -0.5...0.5)
                 rawDisp[k] = min(CGFloat(10.0), max(CGFloat(-10.0), rawDisp[k] + jitter)) * wobbleDecay
             }
             var disp = rawDisp
@@ -693,18 +698,27 @@ extension AgarPhysicsCore {
 
             let oldDisp = cells[i].vertexDisplacements
             var disp = oldDisp
-            // Idle border wobble. Retail's silhouette is never perfectly still: every
-            // vertex carries a small random impulse each tick, damped by 0.7 per tick and
-            // 3-tap smoothed, so the edge shimmers continuously when nothing is touching
-            // the cell. A previous pass removed this term on the assumption that retail
-            // only displaces a vertex on contact; the arena reads as rigid plastic without
-            // it. Amplitude scales with radius: 0.5 above 18 world units, 0.15 below.
-            let noiseAmp: CGFloat = visualRadius > 18.0 ? 0.5 : 0.15
+            // Idle border wobble - retail's `calcDisplacements` (0x1003a5c34), read out of
+            // the disassembly. Every vertex of the soft body carries a uniform random
+            // impulse each tick, the whole term is damped by 0.7, and the result is
+            // 3-tap smoothed with weights (8, 1, 1) / 10, so the edge shimmers
+            // continuously when nothing is touching the cell:
+            //
+            //   j       = rand01() - 0.5                       (uniform, +/-0.5)
+            //   v       = clamp((cur + j) * 0.7, -10, 10)
+            //   new     = (v * 8 + prev + next) / 10
+            //
+            // The two constants are in the code: 0x1003a5c7c loads 1/2147483647
+            // (the `rand01()` normaliser) and 0x1027666d0 holds exactly 0.7.
+            // Two things this corrects against the previous (unverified) guess:
+            // the 0.7 damps the WHOLE `cur + jitter` term, not `cur` alone, and the
+            // amplitude is a flat +/-0.5 for every radius - the old 0.5-above-18 /
+            // 0.15-below rule came from a retired implementation, not the binary.
             for k in 0..<vertexCount {
                 let prev = oldDisp[(k - 1 + vertexCount) % vertexCount]
                 let next = oldDisp[(k + 1) % vertexCount]
-                let jitter = (CGFloat.random(in: -0.5...0.5) * noiseAmp) * stepScale
-                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay + jitter))
+                let jitter = CGFloat.random(in: -0.5...0.5)
+                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), (oldDisp[k] + jitter) * decay))
                 disp[k] = (prev + next + relaxed * 8.0) / 10.0
             }
 
@@ -838,11 +852,12 @@ extension AgarPhysicsCore {
             for k in 0..<vertexCount {
                 let prev = oldDisp[(k - 1 + vertexCount) % vertexCount]
                 let next = oldDisp[(k + 1) % vertexCount]
-                // Idle wobble, same rule as cells: retail's virus silhouette shimmers
-                // continuously. Amplitude keyed to the virus radius.
-                let noiseAmp: CGFloat = viruses[i].radius > 18.0 ? 0.5 : 0.15
-                let jitter = (CGFloat.random(in: -0.5...0.5) * noiseAmp) * stepScale
-                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), oldDisp[k] * decay + jitter))
+                // Same retail rule as cells - `calcDisplacements` (0x1003a5c34) is
+                // shared code, so the flat +/-0.5 impulse and the 0.7 damping over
+                // the whole `cur + jitter` term apply to viruses too. There is no
+                // radius-dependent amplitude anywhere in the binary.
+                let jitter = CGFloat.random(in: -0.5...0.5)
+                let relaxed = min(CGFloat(10.0), max(CGFloat(-10.0), (oldDisp[k] + jitter) * decay))
                 disp[k] = (prev + next + relaxed * 8.0) / 10.0
             }
 
