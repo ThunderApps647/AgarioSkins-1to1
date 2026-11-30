@@ -494,3 +494,67 @@ minimap (`setupMinimap` 0x1000c6ac8, `cellsInMinimap` 0x100028e3c,
 `shouldCropMinimapFromDangerArea:` 0x1001002bc), the cell-merge path
 (`merge:with:` 0x10105fd20 turned out to be a JSON helper, not the cell merge),
 and the HUD counter/label layout.
+
+### HUD collectable counter - VERIFIED against CollectibleCounter.ccbi
+
+Retail node tree (dumped; offsets are absolute design points unless noted):
+
+```
+CollectibleCounterWidget      position (0,0)      contentSize (1,1) FRACTION
+  _widgetBounds               (56.0, 24.75)      contentSize 50.0 x 38.0
+    _background               visible = False
+    _alignmentNode            (0.5, 13.0)
+      _visualNode             (10.0, 10.25)      contentSize 20.0 x 20.0
+        _collectableSprite    (0.5, 0.5)
+        _multiplierSprite     (0.5, 0.5)   visible = False
+      _countLabel             (23.0, 10.25)  anchor (0, 0.5)
+                              Fonts/Bundle/OpenSans-Bold.ttf
+                              colour (0.5568,0.5568,0.5568,1.0) = 142,142,142
+    _timerLabel               (0.5, 30.0)    visible = False   '03 : 44'
+```
+
+The port loads the real CCBI, overrides only `_countLabel` with the count, and
+replaces `_visualNode` with a 20*s image - so the icon box (20 pt), the label
+position, font and 142-grey all come from retail rather than being re-derived.
+`Score.ccbi`'s `_scoreLabel` is likewise at (50, 24) in the same grey.
+
+Open on this widget, both from the CCBI rather than the code:
+  * `_multiplierSprite` (visible=False) is a badge the port does not model;
+  * the widget hides when `tokenCount == 0` in the port; nothing in the CCBI
+    sets `_widgetBounds` invisible, so retail's show-at-zero rule is set
+    programmatically and is not resolved.
+
+### Minimap - geometry VERIFIED against MinimapWidget.ccbi
+
+`setupMinimap` (0x1000c6ac8) calls, in order: `setupMinimapFrame`,
+`setupPlayerDot`, `setupSafeArea`, `setupDangerArea`, `createFrameGeometry`.
+`setupMinimapFrame` (0x1000c6d50) reads the keys `minimapFillColor` and
+`Visual - Minimap`.
+
+The port pins the frame to `MinimapWidget.ccbi`'s 90 x 90 at (100, 135)
+top-right, draws a 4x4 sector grid, teammate dots at 0xFFC300 and a white 9 pt
+player dot with a black stroke, all inside the CCBI frame.
+
+Open: `minimapFillColor` and `Visual - Minimap` are read by the binary but are
+in NEITHER `GameConfiguration.json` nor `ValueMap.json`, so the fill colour
+comes from a config source absent from this bundle. The port's `mcfs-gray` frame
+at 0.42 opacity and the white 0.18 grid are therefore unverified.
+
+### Split eligibility - VERIFIED, no change needed
+
+`0x100046db8` returns `cellSize > minSplitSize && ownerCellCount >=
+arena->[0x200]`, where `cellSize` is `cell->[0xc]` (the radius - verified against
+`AgarSplitLaunchVectors`, where `childSize = radius(parentMass) *
+halfSizeForSplitting`). The port's `canSplit()` is
+`playerCells.count < maxNumberOfCellsPerOwnerId && any { targetMass >= 36 }`,
+and `mass(forRadius: 60) == 36`, so `targetMass >= 36` is exactly
+`radius >= minRadiusToSplit`. Both terms match.
+
+### Still open
+
+  * the arena-side cell-merge check (the port merges on `mergeTimer <= 0 &&
+    canMerge`; retail's overlap condition is unlocated - `0x100046db8` turned
+    out to be `canSplit`, `merge:with:` is a JSON helper, `0x10004ca4c` is a
+    vector erase)
+  * `minimapFillColor` / `Visual - Minimap` (config source absent from bundle)
+  * `_multiplierSprite` on the collectable counter
