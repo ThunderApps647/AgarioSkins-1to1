@@ -179,7 +179,20 @@ static void Agar_offlineHandleParams(id self, SEL _cmd, id dict) {
 // MARK: - MenuMain mode unlocks & ad polling disable
 
 static void Agar_noopVoid(id self, SEL _cmd) { (void)self; (void)_cmd; }
+static void Agar_noopArg1(id self, SEL _cmd, unsigned long long arg) { (void)self; (void)_cmd; (void)arg; }
 static BOOL Agar_alwaysYES(id self, SEL _cmd) { (void)self; (void)_cmd; return YES; }
+static BOOL Agar_alwaysNO(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
+
+static void Agar_playButtonCallback(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    id sm = GetStateMachine();
+    if (sm) {
+        SEL playSel = NSSelectorFromString(@"playAppropriateClassicGameMode");
+        if ([sm respondsToSelector:playSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
+        }
+    }
+}
 
 // MARK: - UserWallet free coins, DNA, skins & emojis
 
@@ -266,6 +279,18 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayBattleRoyale"), (IMP)Agar_alwaysYES, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayRush"), (IMP)Agar_alwaysYES, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayBurst"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateNewsfeedButton"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateFriendsOnlineCounter"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updatePartyMode"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSkinEditorSpeechBubble"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSeasonsSpeechBubble"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSeasonsPotionsSpeechBubble"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateQuestTrackerEntryPoint"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"maybePreloadInterstitial"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"maybeShowSpeechBubbleInMainMenu:"), (IMP)Agar_noopArg1, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsPotionsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"playButtonCallback"), (IMP)Agar_playButtonCallback, NULL);
     }
 
     Class offlineStateCls = NSClassFromString(@"OfflineModeArenaState");
