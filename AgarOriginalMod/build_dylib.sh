@@ -18,9 +18,9 @@ xcrun --sdk iphoneos clang++ \
   -install_name "@rpath/libAgarParity.dylib" \
   -framework Foundation \
   -framework UIKit \
+  -framework CoreGraphics \
   -framework QuartzCore \
   -framework Network \
-  -lobjc \
   -O2 -Wall -Wextra \
   "$SRC_DIR/AgarParityConfig.mm" \
   "$SRC_DIR/AgarMacroServerClient.mm" \

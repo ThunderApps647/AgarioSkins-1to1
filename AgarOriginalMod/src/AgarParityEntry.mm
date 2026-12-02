@@ -1,7 +1,7 @@
 #import <Foundation/Foundation.h>
 
 extern void AgarInstallOfflineAndUnlockHooks(void);
-extern void AgarInstallGameplayAndModMenuHooks(void);
+extern "C" void AgarInstallGameplayAndModMenuHooks(void);
 
 __attribute__((constructor))
 static void AgarParityDylibInit(void) {
