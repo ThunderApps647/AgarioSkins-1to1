@@ -5,6 +5,9 @@
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 
+extern "C" void AgarEnsurePostLoginServices(void);
+extern "C" void AgarKickMenuMainVisibleObj(id mm);
+
 namespace {
 
 static IMP sOrigCalculateZoom = NULL;
@@ -548,8 +551,9 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 
     [stack addArrangedSubview:[self sectionLabel:@"QUICK LAUNCH"]];
     UILabel *gsLbl = [[UILabel alloc] init];
-    gsLbl.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    gsLbl.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
     gsLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    gsLbl.numberOfLines = 3;
     gsLbl.text = @"State: ...";
     self.gameStateLabel = gsLbl;
     [stack addArrangedSubview:gsLbl];
@@ -741,6 +745,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 
 - (void)onQuickPlayOffline {
     [self closePanel];
+    AgarEnsurePostLoginServices();
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -752,6 +757,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 
 - (void)onQuickMainMenu {
     [self closePanel];
+    AgarEnsurePostLoginServices();
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -764,18 +770,14 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
         SEL instSel = NSSelectorFromString(@"instanceOfState:");
         if (curSm && [curSm respondsToSelector:instSel]) {
             id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
-            if (mm) {
-                SEL enterAnimSel = NSSelectorFromString(@"enterAnimation");
-                SEL enableInputSel = NSSelectorFromString(@"enableInput");
-                if ([mm respondsToSelector:enterAnimSel]) ((void (*)(id, SEL))objc_msgSend)(mm, enterAnimSel);
-                if ([mm respondsToSelector:enableInputSel]) ((void (*)(id, SEL))objc_msgSend)(mm, enableInputSel);
-            }
+            AgarKickMenuMainVisibleObj(mm);
         }
     });
 }
 
 - (void)onQuickSkins {
     [self closePanel];
+    AgarEnsurePostLoginServices();
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -783,6 +785,21 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     if ([sm respondsToSelector:goSel]) {
         ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 20);
     }
+}
+
+static id AgarPanelIvarObj(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar iv = class_getInstanceVariable([obj class], name);
+    return iv ? object_getIvar(obj, iv) : nil;
+}
+
+static BOOL AgarNodeVisibleFlag(id node) {
+    if (!node) return NO;
+    SEL isVisSel = NSSelectorFromString(@"visible");
+    if ([node respondsToSelector:isVisSel]) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(node, isVisSel);
+    }
+    return NO;
 }
 
 - (void)refreshServerStatus {
@@ -793,7 +810,23 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
         unsigned int curId = [sm respondsToSelector:curSel] ? ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel) : 0;
         id inst = [sm respondsToSelector:topSel] ? ((id (*)(id, SEL))objc_msgSend)(sm, topSel) : nil;
         NSString *clsName = inst ? NSStringFromClass([inst class]) : @"none";
-        self.gameStateLabel.text = [NSString stringWithFormat:@"State: %u (%@)", curId, clsName];
+
+        NSString *extra = @"";
+        if (curId == 1 && inst) {
+            id mv = AgarPanelIvarObj(inst, "_menuMainView");
+            id mmNode = AgarPanelIvarObj(mv, "_menuMain");
+            id inpNode = AgarPanelIvarObj(mv, "_inputBox");
+            id mgr = (mv && [mv respondsToSelector:NSSelectorFromString(@"userObject")])
+                ? ((id (*)(id, SEL))objc_msgSend)(mv, NSSelectorFromString(@"userObject")) : nil;
+            NSString *seq = (mgr && [mgr respondsToSelector:NSSelectorFromString(@"runningSequenceName")])
+                ? ((id (*)(id, SEL))objc_msgSend)(mgr, NSSelectorFromString(@"runningSequenceName")) : @"nil";
+            NSUInteger chCount = (mmNode && [mmNode respondsToSelector:NSSelectorFromString(@"children")])
+                ? [((id (*)(id, SEL))objc_msgSend)(mmNode, NSSelectorFromString(@"children")) count] : 0;
+            extra = [NSString stringWithFormat:@"\nviewVis=%d menuVis=%d(%lu) inVis=%d seq=%@",
+                     AgarNodeVisibleFlag(mv), AgarNodeVisibleFlag(mmNode), (unsigned long)chCount,
+                     AgarNodeVisibleFlag(inpNode), seq ?: @"nil"];
+        }
+        self.gameStateLabel.text = [NSString stringWithFormat:@"State: %u (%@)%@", curId, clsName, extra];
     } else {
         self.gameStateLabel.text = @"State: unavailable";
     }

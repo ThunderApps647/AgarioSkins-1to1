@@ -138,8 +138,61 @@ static void AgarDismissLoadingIfPresent(id sm) {
     }
 }
 
-static void AgarKickMenuMainVisible(id mm) {
+extern "C" void AgarEnsurePostLoginServices(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id app = GetSharedApplication();
+        SEL initPostSel = NSSelectorFromString(@"initializePostLoginServices");
+        if (app && [app respondsToSelector:initPostSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(app, initPostSel);
+        }
+    });
+}
+
+static id AgarSafeObjectIvar(id obj, const char *name) {
+    if (!obj || !name) return nil;
+    Ivar ivar = class_getInstanceVariable([obj class], name);
+    if (!ivar) return nil;
+    return object_getIvar(obj, ivar);
+}
+
+static void AgarForceNodeVisible(id node) {
+    if (!node) return;
+    SEL visSel = NSSelectorFromString(@"setVisible:");
+    if ([node respondsToSelector:visSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(node, visSel, YES);
+    }
+    SEL opSel = NSSelectorFromString(@"setOpacity:");
+    if ([node respondsToSelector:opSel]) {
+        ((void (*)(id, SEL, uint8_t))objc_msgSend)(node, opSel, (uint8_t)255);
+    }
+}
+
+extern "C" void AgarKickMenuMainVisibleObj(id mm) {
     if (!mm) return;
+    Ivar enIvar = class_getInstanceVariable([mm class], "_enablePlayButtons");
+    if (enIvar) {
+        *((BOOL *)((uint8_t *)(__bridge void *)mm + ivar_getOffset(enIvar))) = YES;
+    }
+
+    id view = AgarSafeObjectIvar(mm, "_menuMainView");
+    if (view) {
+        AgarForceNodeVisible(view);
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_menuMain"));
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_inputBox"));
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_staticPlayButtonsContainer"));
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_playButtonsScrollNode"));
+
+        SEL uoSel = NSSelectorFromString(@"userObject");
+        if ([view respondsToSelector:uoSel]) {
+            id animMgr = ((id (*)(id, SEL))objc_msgSend)(view, uoSel);
+            SEL runSeqSel = NSSelectorFromString(@"runAnimationsForSequenceNamed:");
+            if (animMgr && [animMgr respondsToSelector:runSeqSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(animMgr, runSeqSel, @"enter");
+            }
+        }
+    }
+
     SEL enterAnimSel = NSSelectorFromString(@"enterAnimation");
     SEL enableInputSel = NSSelectorFromString(@"enableInput");
     if ([mm respondsToSelector:enterAnimSel]) {
@@ -150,7 +203,12 @@ static void AgarKickMenuMainVisible(id mm) {
     }
 }
 
+static void AgarKickMenuMainVisible(id mm) {
+    AgarKickMenuMainVisibleObj(mm);
+}
+
 static void AgarForceShowMainMenu(void) {
+    AgarEnsurePostLoginServices();
     id sm = GetStateMachine();
     if (!sm) return;
     AgarDismissLoadingIfPresent(sm);
@@ -162,7 +220,7 @@ static void AgarForceShowMainMenu(void) {
         SEL instSel = NSSelectorFromString(@"instanceOfState:");
         if ([curSm respondsToSelector:instSel]) {
             id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
-            AgarKickMenuMainVisible(mm);
+            AgarKickMenuMainVisibleObj(mm);
         }
     });
 }
