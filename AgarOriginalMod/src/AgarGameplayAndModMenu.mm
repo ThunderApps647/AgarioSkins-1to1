@@ -269,6 +269,88 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     return app.keyWindow ?: app.windows.firstObject;
 }
 
+static void AgarHideBlockingUIViewsIn(UIView *container, CGRect winBounds, UIView *selfBtn, UIView *selfBackdrop, int depth) {
+    if (!container || depth > 3) return;
+    for (UIView *sub in container.subviews) {
+        if (sub == selfBtn || sub == selfBackdrop) continue;
+        NSString *cls = NSStringFromClass([sub class]);
+        if ([cls containsString:@"CCGLView"] || [cls containsString:@"CCEAGLView"] || [cls containsString:@"MTKView"]) continue;
+
+        if (!sub.hidden && sub.alpha > 0.05) {
+            CGRect f = sub.frame;
+            BOOL big = (f.size.width >= winBounds.size.width * 0.80 && f.size.height >= winBounds.size.height * 0.80);
+            if (big && ([sub isKindOfClass:[UIImageView class]] || [cls containsString:@"Splash"] || [cls containsString:@"Launch"])) {
+                sub.hidden = YES;
+            }
+        }
+        AgarHideBlockingUIViewsIn(sub, winBounds, selfBtn, selfBackdrop, depth + 1);
+    }
+}
+
+static void AgarHideBlockingCCNodesRecursive(id node, int depth) {
+    if (!node || depth > 4) return;
+    NSString *cls = NSStringFromClass([node class]);
+    if ([cls isEqualToString:@"MenuLoadingView"] ||
+        [cls isEqualToString:@"MenuLoginView"] ||
+        [cls isEqualToString:@"LoadingWidget"]) {
+        SEL visSel = NSSelectorFromString(@"setVisible:");
+        if ([node respondsToSelector:visSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(node, visSel, NO);
+        }
+    }
+    SEL chSel = NSSelectorFromString(@"children");
+    if ([node respondsToSelector:chSel]) {
+        id ch = ((id (*)(id, SEL))objc_msgSend)(node, chSel);
+        if ([ch isKindOfClass:[NSArray class]]) {
+            for (id child in (NSArray *)ch) {
+                AgarHideBlockingCCNodesRecursive(child, depth + 1);
+            }
+        }
+    }
+}
+
+static id AgarGetCCDirector(void) {
+    Class dirCls = NSClassFromString(@"CCDirector");
+    SEL sharedSel = NSSelectorFromString(@"sharedDirector");
+    if (dirCls && [dirCls respondsToSelector:sharedSel]) {
+        return ((id (*)(id, SEL))objc_msgSend)(dirCls, sharedSel);
+    }
+    return nil;
+}
+
+static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *selfBackdrop) {
+    id dir = AgarGetCCDirector();
+    if (dir) {
+        SEL pausedSel = NSSelectorFromString(@"isPaused");
+        SEL resumeSel = NSSelectorFromString(@"resume");
+        if ([dir respondsToSelector:pausedSel] && ((BOOL (*)(id, SEL))objc_msgSend)(dir, pausedSel)) {
+            if ([dir respondsToSelector:resumeSel]) ((void (*)(id, SEL))objc_msgSend)(dir, resumeSel);
+        }
+        SEL animSel = NSSelectorFromString(@"isAnimating");
+        SEL startSel = NSSelectorFromString(@"startAnimation");
+        if ([dir respondsToSelector:animSel] && !((BOOL (*)(id, SEL))objc_msgSend)(dir, animSel)) {
+            if ([dir respondsToSelector:startSel]) ((void (*)(id, SEL))objc_msgSend)(dir, startSel);
+        }
+        SEL sceneSel = NSSelectorFromString(@"runningScene");
+        if ([dir respondsToSelector:sceneSel]) {
+            id scene = ((id (*)(id, SEL))objc_msgSend)(dir, sceneSel);
+            AgarHideBlockingCCNodesRecursive(scene, 0);
+        }
+    }
+    if (win) {
+        CGRect wb = win.bounds;
+        AgarHideBlockingUIViewsIn(win, wb, selfBtn, selfBackdrop, 0);
+        UIViewController *rvc = win.rootViewController;
+        if (rvc) {
+            AgarHideBlockingUIViewsIn(rvc.view, wb, selfBtn, selfBackdrop, 0);
+            if ([rvc isKindOfClass:[UINavigationController class]]) {
+                UIViewController *topVC = ((UINavigationController *)rvc).topViewController;
+                if (topVC) AgarHideBlockingUIViewsIn(topVC.view, wb, selfBtn, selfBackdrop, 0);
+            }
+        }
+    }
+}
+
 - (void)attachIfNeeded {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = [self activeKeyWindow];
@@ -299,6 +381,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
         if (self.backdropView && self.backdropView.superview == win) {
             [win bringSubviewToFront:self.backdropView];
         }
+        AgarClearBlockingOverlays(win, self.floatingButton, self.backdropView);
     });
 }
 
@@ -551,9 +634,9 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 
     [stack addArrangedSubview:[self sectionLabel:@"QUICK LAUNCH"]];
     UILabel *gsLbl = [[UILabel alloc] init];
-    gsLbl.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightMedium];
+    gsLbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     gsLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
-    gsLbl.numberOfLines = 3;
+    gsLbl.numberOfLines = 6;
     gsLbl.text = @"State: ...";
     self.gameStateLabel = gsLbl;
     [stack addArrangedSubview:gsLbl];
@@ -565,7 +648,14 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     [qlRow addArrangedSubview:[self styledButton:@"Play Offline Classic" color:[UIColor colorWithRed:0.15 green:0.68 blue:0.42 alpha:1.0] action:@selector(onQuickPlayOffline)]];
     [qlRow addArrangedSubview:[self styledButton:@"Main Menu" color:[UIColor colorWithRed:0.22 green:0.46 blue:0.82 alpha:1.0] action:@selector(onQuickMainMenu)]];
     [stack addArrangedSubview:qlRow];
-    [stack addArrangedSubview:[self styledButton:@"Open Skins Shop" color:[UIColor colorWithRed:0.55 green:0.35 blue:0.78 alpha:1.0] action:@selector(onQuickSkins)]];
+
+    UIStackView *qlRow2 = [[UIStackView alloc] init];
+    qlRow2.axis = UILayoutConstraintAxisHorizontal;
+    qlRow2.spacing = 8;
+    qlRow2.distribution = UIStackViewDistributionFillEqually;
+    [qlRow2 addArrangedSubview:[self styledButton:@"Open Skins Shop" color:[UIColor colorWithRed:0.55 green:0.35 blue:0.78 alpha:1.0] action:@selector(onQuickSkins)]];
+    [qlRow2 addArrangedSubview:[self styledButton:@"Clear Overlay" color:[UIColor colorWithRed:0.75 green:0.35 blue:0.20 alpha:1.0] action:@selector(onClearOverlay)]];
+    [stack addArrangedSubview:qlRow2];
 
     [stack addArrangedSubview:[self sectionLabel:@"OFFLINE ENGINE & CAMERA"]];
     UILabel *l1 = nil, *l2 = nil, *l3 = nil, *l4 = nil;
@@ -743,9 +833,15 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     }
 }
 
+- (void)onClearOverlay {
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
+    [self refreshServerStatus];
+}
+
 - (void)onQuickPlayOffline {
     [self closePanel];
     AgarEnsurePostLoginServices();
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -758,6 +854,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 - (void)onQuickMainMenu {
     [self closePanel];
     AgarEnsurePostLoginServices();
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -772,6 +869,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
             id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
             AgarKickMenuMainVisibleObj(mm);
         }
+        AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
     });
 }
 
@@ -826,7 +924,51 @@ static BOOL AgarNodeVisibleFlag(id node) {
                      AgarNodeVisibleFlag(mv), AgarNodeVisibleFlag(mmNode), (unsigned long)chCount,
                      AgarNodeVisibleFlag(inpNode), seq ?: @"nil"];
         }
-        self.gameStateLabel.text = [NSString stringWithFormat:@"State: %u (%@)%@", curId, clsName, extra];
+        NSString *uiSummary = @"";
+        UIWindow *win = [self activeKeyWindow];
+        UIView *rootV = win.rootViewController.view;
+        if ([win.rootViewController isKindOfClass:[UINavigationController class]]) {
+            UIViewController *topVC = ((UINavigationController *)win.rootViewController).topViewController;
+            if (topVC) rootV = topVC.view;
+        }
+        if (rootV) {
+            NSMutableArray<NSString *> *parts = [NSMutableArray array];
+            for (UIView *sub in rootV.subviews) {
+                if (sub == self.floatingButton || sub == self.backdropView) continue;
+                if (!sub.hidden && sub.alpha > 0.01) {
+                    [parts addObject:[NSString stringWithFormat:@"%@(%.0fx%.0f)",
+                                      NSStringFromClass([sub class]), sub.frame.size.width, sub.frame.size.height]];
+                }
+            }
+            uiSummary = [NSString stringWithFormat:@"\nUI: %@", parts.count ? [parts componentsJoinedByString:@", "] : @"empty"];
+        }
+
+        NSString *ccSummary = @"";
+        id dir = AgarGetCCDirector();
+        id scene = (dir && [dir respondsToSelector:NSSelectorFromString(@"runningScene")])
+            ? ((id (*)(id, SEL))objc_msgSend)(dir, NSSelectorFromString(@"runningScene")) : nil;
+        if (scene) {
+            NSMutableArray<NSString *> *ccParts = [NSMutableArray array];
+            SEL chSel = NSSelectorFromString(@"children");
+            SEL zSel = NSSelectorFromString(@"zOrder");
+            NSArray *topCh = [scene respondsToSelector:chSel] ? ((id (*)(id, SEL))objc_msgSend)(scene, chSel) : nil;
+            for (id n in topCh) {
+                if (!AgarNodeVisibleFlag(n)) continue;
+                NSInteger z = [n respondsToSelector:zSel] ? ((NSInteger (*)(id, SEL))objc_msgSend)(n, zSel) : 0;
+                [ccParts addObject:[NSString stringWithFormat:@"%@(z%ld)", NSStringFromClass([n class]), (long)z]];
+                NSArray *subCh = [n respondsToSelector:chSel] ? ((id (*)(id, SEL))objc_msgSend)(n, chSel) : nil;
+                for (id s in subCh) {
+                    if (!AgarNodeVisibleFlag(s)) continue;
+                    NSInteger sz = [s respondsToSelector:zSel] ? ((NSInteger (*)(id, SEL))objc_msgSend)(s, zSel) : 0;
+                    [ccParts addObject:[NSString stringWithFormat:@" >%@(z%ld)", NSStringFromClass([s class]), (long)sz]];
+                    if (ccParts.count >= 10) break;
+                }
+                if (ccParts.count >= 10) break;
+            }
+            ccSummary = [NSString stringWithFormat:@"\nCC: %@", ccParts.count ? [ccParts componentsJoinedByString:@" "] : @"none"];
+        }
+
+        self.gameStateLabel.text = [NSString stringWithFormat:@"State: %u (%@)%@%@%@", curId, clsName, extra, uiSummary, ccSummary];
     } else {
         self.gameStateLabel.text = @"State: unavailable";
     }
