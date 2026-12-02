@@ -1,0 +1,769 @@
+#import "AgarSwizzle.h"
+#import "AgarParityConfig.h"
+#import "AgarMacroServerClient.h"
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include <math.h>
+
+namespace {
+
+static IMP sOrigCalculateZoom = NULL;
+static IMP sOrigOnInputAxisChanged = NULL;
+static IMP sOrigControlsShootMass = NULL;
+static IMP sOrigControlsSplitPlayer = NULL;
+static IMP sOrigArrayWithContentsOfFile = NULL;
+static IMP sOrigDictWithContentsOfFile = NULL;
+static IMP sOrigJSONObjectWithData = NULL;
+static IMP sOrigOfflineArenaUpdate = NULL;
+
+static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
+    NSInteger maxBots = cfg.botCount;
+    NSInteger startPop = MAX(5, MIN(maxBots, maxBots / 2));
+    for (id item in arr) {
+        if (![item isKindOfClass:[NSMutableDictionary class]]) continue;
+        NSMutableDictionary *entry = (NSMutableDictionary *)item;
+        NSDictionary *keyDict = [entry[@"key"] isKindOfClass:[NSDictionary class]] ? entry[@"key"] : nil;
+        NSString *keyName = [keyDict[@"_value"] isKindOfClass:[NSString class]] ? keyDict[@"_value"] : nil;
+        NSMutableDictionary *valDict = [entry[@"value"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"value"] : nil;
+        if (!keyName || !valDict) continue;
+
+        if ([keyName isEqualToString:@"maxBotsInArena"]) {
+            valDict[@"_value"] = @(maxBots);
+        } else if ([keyName isEqualToString:@"startingPopulationSize"]) {
+            valDict[@"_value"] = @(startPop);
+        } else if ([keyName isEqualToString:@"maxAllowedMatches"]) {
+            valDict[@"_value"] = @(999999);
+        } else if ([keyName isEqualToString:@"maxRewardedMatchesPerDay"]) {
+            valDict[@"_value"] = @(999999);
+        } else if ([keyName isEqualToString:@"churnThresholdInSecs"]) {
+            valDict[@"_value"] = @(999999);
+        } else if ([keyName isEqualToString:@"isOfflineAvailable"]) {
+            valDict[@"_value"] = @"YES";
+        }
+    }
+}
+
+static void PatchOfflineBotsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
+    double botRadius = cfg.botStartRadius;
+    for (id item in arr) {
+        if (![item isKindOfClass:[NSMutableDictionary class]]) continue;
+        NSMutableDictionary *entry = (NSMutableDictionary *)item;
+        NSMutableDictionary *initRad = [entry[@"initialRadius"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"initialRadius"] : nil;
+        if (!initRad) continue;
+        id inner = initRad[@"_value"];
+        if ([inner isKindOfClass:[NSNumber class]]) {
+            initRad[@"_value"] = @(botRadius);
+        } else if ([inner isKindOfClass:[NSMutableDictionary class]]) {
+            NSMutableDictionary *ab = (NSMutableDictionary *)inner;
+            if ([ab[@"A"] isKindOfClass:[NSNumber class]]) ab[@"A"] = @(botRadius);
+            if ([ab[@"B"] isKindOfClass:[NSNumber class]]) ab[@"B"] = @(botRadius);
+            if ([ab[@"Control"] isKindOfClass:[NSNumber class]]) ab[@"Control"] = @(botRadius);
+            if ([ab[@"default"] isKindOfClass:[NSNumber class]]) ab[@"default"] = @(botRadius);
+        }
+    }
+}
+
+static void PatchValueMapDictInPlace(NSMutableDictionary *valueMap, AgarParityConfig *cfg) {
+    double startRad = cfg.playerStartRadius;
+    NSArray<NSString *> *keys = @[@"k13_0_1", @"k13_0_2", @"k13_0_3", @"k13_0_4", @"k13_0_12"];
+    for (NSString *k in keys) {
+        if (valueMap[k] != nil) {
+            valueMap[k] = @(startRad);
+        }
+    }
+}
+
+static id DeepMutableCopyIfNeeded(id obj) {
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *m = [NSMutableDictionary dictionaryWithCapacity:[obj count]];
+        [(NSDictionary *)obj enumerateKeysAndObjectsUsingBlock:^(id key, id val, BOOL *stop) {
+            (void)stop;
+            m[key] = DeepMutableCopyIfNeeded(val);
+        }];
+        return m;
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        NSMutableArray *a = [NSMutableArray arrayWithCapacity:[obj count]];
+        for (id item in (NSArray *)obj) {
+            [a addObject:DeepMutableCopyIfNeeded(item)];
+        }
+        return a;
+    }
+    return obj;
+}
+
+static id HookedArrayWithContentsOfFile(Class self, SEL _cmd, NSString *path) {
+    id result = ((id (*)(Class, SEL, NSString *))sOrigArrayWithContentsOfFile)(self, _cmd, path);
+    if (![result isKindOfClass:[NSArray class]] || !path) return result;
+
+    if ([path containsString:@"Slice_Offline Mode - Settings"] ||
+        [path containsString:@"Slice_Offline Mode - Bots"]) {
+        NSMutableArray *m = DeepMutableCopyIfNeeded(result);
+        AgarParityConfig *cfg = AgarParityConfig.shared;
+        if ([path containsString:@"Settings"]) {
+            PatchOfflineSettingsArrayInPlace(m, cfg);
+        } else {
+            PatchOfflineBotsArrayInPlace(m, cfg);
+        }
+        return m;
+    }
+    return result;
+}
+
+static id HookedDictionaryWithContentsOfFile(Class self, SEL _cmd, NSString *path) {
+    id result = ((id (*)(Class, SEL, NSString *))sOrigDictWithContentsOfFile)(self, _cmd, path);
+    if (![result isKindOfClass:[NSDictionary class]] || !path) return result;
+
+    if ([path containsString:@"ValueMap"] && [result[@"valueMap"] isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *m = DeepMutableCopyIfNeeded(result);
+        if ([m[@"valueMap"] isKindOfClass:[NSMutableDictionary class]]) {
+            PatchValueMapDictInPlace(m[@"valueMap"], AgarParityConfig.shared);
+        }
+        return m;
+    }
+    return result;
+}
+
+static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **error) {
+    NSJSONReadingOptions mutableOpt = opt | NSJSONReadingMutableContainers;
+    id result = ((id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))sOrigJSONObjectWithData)(self, _cmd, data, mutableOpt, error);
+    if (![result isKindOfClass:[NSMutableDictionary class]]) return result;
+
+    NSMutableDictionary *root = (NSMutableDictionary *)result;
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+
+    if ([root[@"valueMap"] isKindOfClass:[NSMutableDictionary class]]) {
+        PatchValueMapDictInPlace(root[@"valueMap"], cfg);
+    }
+    if ([root[@"gameConfig"] isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *gc = root[@"gameConfig"];
+        if ([gc[@"Offline Mode - Settings"] isKindOfClass:[NSMutableArray class]]) {
+            PatchOfflineSettingsArrayInPlace(gc[@"Offline Mode - Settings"], cfg);
+        }
+        if ([gc[@"Offline Mode - Bots"] isKindOfClass:[NSMutableArray class]]) {
+            PatchOfflineBotsArrayInPlace(gc[@"Offline Mode - Bots"], cfg);
+        }
+    }
+    return root;
+}
+
+static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellAmount) {
+    float baseZoom = ((float (*)(id, SEL, float, int))sOrigCalculateZoom)(self, _cmd, totalRadius, cellAmount);
+    float mult = (float)AgarParityConfig.shared.zoomMultiplier;
+    if (mult < 0.25f) mult = 0.25f;
+    if (mult > 3.0f) mult = 3.0f;
+    return baseZoom * mult;
+}
+
+static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopped) {
+    ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, axis, stopped);
+
+    AgarMacroServerClient *client = AgarMacroServerClient.shared;
+    if (client.state == AgarMacroConnStateConnected) {
+        double mag = hypot(axis.x, axis.y);
+        float dx = mag > 1e-4 ? (float)(axis.x / mag) : 0.0f;
+        float dy = mag > 1e-4 ? (float)(axis.y / mag) : 0.0f;
+        float speed = (float)fmin(1.0, mag);
+        [client sendInputX:dx y:dy speed:speed stop:stopped];
+    }
+}
+
+static void HookedControlsShootMass(id self, SEL _cmd) {
+    static BOOL sInBurst = NO;
+    ((void (*)(id, SEL))sOrigControlsShootMass)(self, _cmd);
+
+    if (sInBurst) return;
+
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    NSInteger burst = cfg.macroEnabled ? MAX(1, MIN(cfg.macroBurstCount, 20)) : 1;
+
+    AgarMacroServerClient *client = AgarMacroServerClient.shared;
+    if (client.state == AgarMacroConnStateConnected) {
+        [client sendEjectTimes:(uint8_t)burst];
+    }
+
+    if (!cfg.macroEnabled || burst <= 1) return;
+
+    NSInteger intervalMs = MAX(15, MIN(cfg.macroIntervalMs, 250));
+    __weak id weakSelf = self;
+    for (NSInteger i = 1; i < burst; i++) {
+        dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * intervalMs) * NSEC_PER_MSEC);
+        dispatch_after(when, dispatch_get_main_queue(), ^{
+            id strongSelf = weakSelf;
+            if (!strongSelf) return;
+            sInBurst = YES;
+            ((void (*)(id, SEL))sOrigControlsShootMass)(strongSelf, _cmd);
+            sInBurst = NO;
+        });
+    }
+}
+
+static void HookedControlsSplitPlayer(id self, SEL _cmd) {
+    ((void (*)(id, SEL))sOrigControlsSplitPlayer)(self, _cmd);
+    AgarMacroServerClient *client = AgarMacroServerClient.shared;
+    if (client.state == AgarMacroConnStateConnected) {
+        [client sendSplit];
+    }
+}
+
+static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
+    ((void (*)(id, SEL, float))sOrigOfflineArenaUpdate)(self, _cmd, dt);
+}
+
+} // namespace
+
+// MARK: - Floating Mod Menu UI
+
+@interface AgarModMenuController : NSObject <UITextFieldDelegate>
+@property (nonatomic, strong) UIButton *floatingButton;
+@property (nonatomic, strong) UIView *backdropView;
+@property (nonatomic, strong) UIView *panelView;
+@property (nonatomic, strong) UILabel *playerMassLabel;
+@property (nonatomic, strong) UILabel *botMassLabel;
+@property (nonatomic, strong) UILabel *botCountLabel;
+@property (nonatomic, strong) UILabel *zoomLabel;
+@property (nonatomic, strong) UILabel *burstLabel;
+@property (nonatomic, strong) UILabel *intervalLabel;
+@property (nonatomic, strong) UILabel *feedBotLabel;
+@property (nonatomic, strong) UILabel *serverStatusLabel;
+@property (nonatomic, strong) UITextField *hostField;
+@property (nonatomic, strong) UITextField *portField;
+@property (nonatomic, strong) UITextField *nickField;
+@property (nonatomic, strong) NSTimer *statusTimer;
++ (instancetype)shared;
+- (void)attachIfNeeded;
+@end
+
+@implementation AgarModMenuController
+
++ (instancetype)shared {
+    static AgarModMenuController *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[AgarModMenuController alloc] init];
+    });
+    return instance;
+}
+
+- (UIWindow *)activeKeyWindow {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in app.connectedScenes) {
+            if (scene.activationState != UISceneActivationStateForegroundActive) continue;
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            for (UIWindow *w in ws.windows) {
+                if (w.isKeyWindow) return w;
+            }
+            if (ws.windows.firstObject) return ws.windows.firstObject;
+        }
+    }
+    return app.keyWindow ?: app.windows.firstObject;
+}
+
+- (void)attachIfNeeded {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = [self activeKeyWindow];
+        if (!win) return;
+
+        if (!self.floatingButton) {
+            UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            btn.frame = CGRectMake(18, 90, 48, 48);
+            btn.layer.cornerRadius = 24;
+            btn.layer.borderWidth = 2.0;
+            btn.layer.borderColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:0.95].CGColor;
+            btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.13 alpha:0.88];
+            btn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+            [btn setTitle:@"MOD" forState:UIControlStateNormal];
+            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            btn.layer.zPosition = 99999;
+
+            [btn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+            [btn addGestureRecognizer:pan];
+            self.floatingButton = btn;
+        }
+
+        if (self.floatingButton.superview != win) {
+            [win addSubview:self.floatingButton];
+        }
+        [win bringSubviewToFront:self.floatingButton];
+        if (self.backdropView && self.backdropView.superview == win) {
+            [win bringSubviewToFront:self.backdropView];
+        }
+    });
+}
+
+- (void)handleDrag:(UIPanGestureRecognizer *)pan {
+    UIWindow *win = self.floatingButton.window;
+    if (!win) return;
+    CGPoint delta = [pan translationInView:win];
+    CGPoint center = CGPointMake(self.floatingButton.center.x + delta.x,
+                                 self.floatingButton.center.y + delta.y);
+    CGRect bounds = win.bounds;
+    center.x = MAX(28, MIN(bounds.size.width - 28, center.x));
+    center.y = MAX(48, MIN(bounds.size.height - 28, center.y));
+    self.floatingButton.center = center;
+    [pan setTranslation:CGPointZero inView:win];
+}
+
+- (void)togglePanel {
+    if (self.backdropView && !self.backdropView.hidden) {
+        [self closePanel];
+    } else {
+        [self openPanel];
+    }
+}
+
+- (void)closePanel {
+    [self.panelView endEditing:YES];
+    self.backdropView.hidden = YES;
+    [self.statusTimer invalidate];
+    self.statusTimer = nil;
+    [AgarParityConfig.shared save];
+}
+
+- (void)openPanel {
+    UIWindow *win = [self activeKeyWindow];
+    if (!win) return;
+
+    if (!self.backdropView) {
+        [self buildPanelInWindow:win];
+    }
+    if (self.backdropView.superview != win) {
+        [win addSubview:self.backdropView];
+    }
+    self.backdropView.frame = win.bounds;
+    self.backdropView.hidden = NO;
+    [win bringSubviewToFront:self.backdropView];
+    [win bringSubviewToFront:self.floatingButton];
+
+    [self refreshServerStatus];
+    [self.statusTimer invalidate];
+    self.statusTimer = [NSTimer scheduledTimerWithTimeInterval:0.25
+                                                        target:self
+                                                      selector:@selector(refreshServerStatus)
+                                                      userInfo:nil
+                                                       repeats:YES];
+}
+
+- (UIToolbar *)keyboardToolbar {
+    UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
+    tb.barStyle = UIBarStyleBlack;
+    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(dismissKeyboard)];
+    tb.items = @[flex, done];
+    return tb;
+}
+
+- (void)dismissKeyboard {
+    [self.panelView endEditing:YES];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (UILabel *)sectionLabel:(NSString *)title {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = title;
+    l.font = [UIFont boldSystemFontOfSize:13];
+    l.textColor = [UIColor colorWithRed:0.25 green:0.90 blue:0.60 alpha:1.0];
+    return l;
+}
+
+- (UIView *)sliderRowWithTitle:(NSString *)title
+                           min:(double)minVal
+                           max:(double)maxVal
+                         value:(double)curVal
+                   valueLabel:(UILabel * __strong *)outLabel
+                        action:(SEL)action {
+    UIStackView *box = [[UIStackView alloc] init];
+    box.axis = UILayoutConstraintAxisVertical;
+    box.spacing = 2;
+
+    UIStackView *top = [[UIStackView alloc] init];
+    top.axis = UILayoutConstraintAxisHorizontal;
+    top.distribution = UIStackViewDistributionEqualSpacing;
+
+    UILabel *left = [[UILabel alloc] init];
+    left.text = title;
+    left.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    left.textColor = [UIColor whiteColor];
+
+    UILabel *right = [[UILabel alloc] init];
+    right.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+    right.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    if (outLabel) *outLabel = right;
+
+    [top addArrangedSubview:left];
+    [top addArrangedSubview:right];
+
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = (float)minVal;
+    slider.maximumValue = (float)maxVal;
+    slider.value = (float)curVal;
+    slider.minimumTrackTintColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:1.0];
+    [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+
+    [box addArrangedSubview:top];
+    [box addArrangedSubview:slider];
+    return box;
+}
+
+- (UIView *)toggleRowWithTitle:(NSString *)title isOn:(BOOL)isOn action:(SEL)action {
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.distribution = UIStackViewDistributionEqualSpacing;
+
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.text = title;
+    lbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    lbl.textColor = [UIColor whiteColor];
+
+    UISwitch *sw = [[UISwitch alloc] init];
+    sw.on = isOn;
+    sw.onTintColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:1.0];
+    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+
+    [row addArrangedSubview:lbl];
+    [row addArrangedSubview:sw];
+    return row;
+}
+
+- (UITextField *)styledFieldWithText:(NSString *)text placeholder:(NSString *)ph keyboard:(UIKeyboardType)kb {
+    UITextField *tf = [[UITextField alloc] init];
+    tf.text = text;
+    tf.placeholder = ph;
+    tf.keyboardType = kb;
+    tf.delegate = self;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
+    tf.textColor = [UIColor whiteColor];
+    tf.font = [UIFont systemFontOfSize:13];
+    tf.layer.cornerRadius = 6;
+    tf.borderStyle = UITextBorderStyleRoundedRect;
+    tf.inputAccessoryView = [self keyboardToolbar];
+    return tf;
+}
+
+- (UIButton *)styledButton:(NSString *)title color:(UIColor *)color action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.backgroundColor = color;
+    btn.layer.cornerRadius = 8;
+    btn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [btn.heightAnchor constraintEqualToConstant:36].active = YES;
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)buildPanelInWindow:(UIWindow *)win {
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+
+    UIView *bg = [[UIView alloc] initWithFrame:win.bounds];
+    bg.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    bg.layer.zPosition = 99990;
+    self.backdropView = bg;
+
+    UIView *panel = [[UIView alloc] init];
+    panel.translatesAutoresizingMaskIntoConstraints = NO;
+    panel.backgroundColor = [UIColor colorWithRed:0.09 green:0.11 blue:0.15 alpha:0.97];
+    panel.layer.cornerRadius = 14;
+    panel.layer.borderWidth = 1.5;
+    panel.layer.borderColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:0.65].CGColor;
+    [bg addSubview:panel];
+    self.panelView = panel;
+
+    [NSLayoutConstraint activateConstraints:@[
+        [panel.centerXAnchor constraintEqualToAnchor:bg.centerXAnchor],
+        [panel.centerYAnchor constraintEqualToAnchor:bg.centerYAnchor],
+        [panel.widthAnchor constraintLessThanOrEqualToConstant:400],
+        [panel.widthAnchor constraintEqualToAnchor:bg.widthAnchor multiplier:0.90],
+        [panel.heightAnchor constraintLessThanOrEqualToAnchor:bg.heightAnchor multiplier:0.82]
+    ]];
+
+    UIStackView *header = [[UIStackView alloc] init];
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+    header.axis = UILayoutConstraintAxisHorizontal;
+    header.alignment = UIStackViewAlignmentCenter;
+    header.distribution = UIStackViewDistributionEqualSpacing;
+
+    UILabel *titleLbl = [[UILabel alloc] init];
+    titleLbl.text = @"Agar.io 1:1 Mod Menu";
+    titleLbl.font = [UIFont boldSystemFontOfSize:16];
+    titleLbl.textColor = [UIColor whiteColor];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    [closeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+
+    [header addArrangedSubview:titleLbl];
+    [header addArrangedSubview:closeBtn];
+    [panel addSubview:header];
+
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [panel addSubview:scroll];
+
+    NSLayoutConstraint *prefH = [panel.heightAnchor constraintEqualToConstant:500];
+    prefH.priority = UILayoutPriorityDefaultHigh;
+
+    [NSLayoutConstraint activateConstraints:@[
+        [header.topAnchor constraintEqualToAnchor:panel.topAnchor constant:12],
+        [header.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16],
+        [header.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16],
+        [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
+        [scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-12],
+        prefH
+    ]];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10;
+    [scroll addSubview:stack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:scroll.topAnchor constant:4],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:-12],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.trailingAnchor constant:-16],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.widthAnchor constant:-32]
+    ]];
+
+    [stack addArrangedSubview:[self sectionLabel:@"OFFLINE ENGINE & CAMERA"]];
+    UILabel *l1 = nil, *l2 = nil, *l3 = nil, *l4 = nil;
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Player Start Mass" min:10 max:2000 value:cfg.playerStartMass valueLabel:&l1 action:@selector(onPlayerMass:)]];
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Bot Start Mass" min:10 max:500 value:cfg.botStartMass valueLabel:&l2 action:@selector(onBotMass:)]];
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Bot Count" min:5 max:120 value:cfg.botCount valueLabel:&l3 action:@selector(onBotCount:)]];
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Camera Zoom" min:0.35 max:2.0 value:cfg.zoomMultiplier valueLabel:&l4 action:@selector(onZoom:)]];
+    self.playerMassLabel = l1;
+    self.botMassLabel = l2;
+    self.botCountLabel = l3;
+    self.zoomLabel = l4;
+
+    [stack addArrangedSubview:[self styledButton:@"Apply Offline Config (Live Reload)" color:[UIColor colorWithRed:0.18 green:0.52 blue:0.86 alpha:1.0] action:@selector(onApplyConfig)]];
+
+    [stack addArrangedSubview:[self sectionLabel:@"MACRO & UNLOCKS"]];
+    [stack addArrangedSubview:[self toggleRowWithTitle:@"Macro Eject Burst" isOn:cfg.macroEnabled action:@selector(onToggleMacro:)]];
+    UILabel *l5 = nil, *l6 = nil;
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Burst Count" min:1 max:16 value:cfg.macroBurstCount valueLabel:&l5 action:@selector(onBurstCount:)]];
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Interval (ms)" min:20 max:150 value:cfg.macroIntervalMs valueLabel:&l6 action:@selector(onIntervalMs:)]];
+    self.burstLabel = l5;
+    self.intervalLabel = l6;
+
+    [stack addArrangedSubview:[self toggleRowWithTitle:@"Unlock All Skins" isOn:cfg.unlockAllSkins action:@selector(onToggleSkins:)]];
+    [stack addArrangedSubview:[self toggleRowWithTitle:@"Unlock All Emotes" isOn:cfg.unlockAllEmojis action:@selector(onToggleEmojis:)]];
+    [stack addArrangedSubview:[self toggleRowWithTitle:@"Block Miniclip / Ad Servers" isOn:cfg.blockRealServers action:@selector(onToggleBlockServers:)]];
+
+    UILabel *walletInfo = [[UILabel alloc] init];
+    walletInfo.text = [NSString stringWithFormat:@"Wallet Override: %lu Coins  |  %lu DNA",
+                       (unsigned long)cfg.freeCoins, (unsigned long)cfg.freeDNA];
+    walletInfo.font = [UIFont systemFontOfSize:12];
+    walletInfo.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.30 alpha:1.0];
+    [stack addArrangedSubview:walletInfo];
+
+    [stack addArrangedSubview:[self sectionLabel:@"CUSTOM SERVER (MacroProtocol v4)"]];
+    self.hostField = [self styledFieldWithText:cfg.customServerHost placeholder:@"Host / IP (e.g. 192.168.1.50)" keyboard:UIKeyboardTypeURL];
+    self.portField = [self styledFieldWithText:[NSString stringWithFormat:@"%ld", (long)cfg.customServerPort] placeholder:@"34567" keyboard:UIKeyboardTypeNumberPad];
+    self.nickField = [self styledFieldWithText:cfg.playerNickname placeholder:@"Nickname" keyboard:UIKeyboardTypeDefault];
+    [stack addArrangedSubview:self.hostField];
+    [stack addArrangedSubview:self.portField];
+    [stack addArrangedSubview:self.nickField];
+
+    UILabel *l7 = nil;
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Custom Server Feed Bots" min:0 max:25 value:cfg.feedBotCount valueLabel:&l7 action:@selector(onFeedBots:)]];
+    self.feedBotLabel = l7;
+
+    UILabel *statusLbl = [[UILabel alloc] init];
+    statusLbl.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    statusLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    statusLbl.numberOfLines = 2;
+    self.serverStatusLabel = statusLbl;
+    [stack addArrangedSubview:statusLbl];
+
+    UIStackView *btnRow1 = [[UIStackView alloc] init];
+    btnRow1.axis = UILayoutConstraintAxisHorizontal;
+    btnRow1.spacing = 8;
+    btnRow1.distribution = UIStackViewDistributionFillEqually;
+    [btnRow1 addArrangedSubview:[self styledButton:@"Connect" color:[UIColor colorWithRed:0.15 green:0.68 blue:0.42 alpha:1.0] action:@selector(onConnectServer)]];
+    [btnRow1 addArrangedSubview:[self styledButton:@"Disconnect" color:[UIColor colorWithRed:0.65 green:0.25 blue:0.25 alpha:1.0] action:@selector(onDisconnectServer)]];
+    [stack addArrangedSubview:btnRow1];
+
+    UIStackView *btnRow2 = [[UIStackView alloc] init];
+    btnRow2.axis = UILayoutConstraintAxisHorizontal;
+    btnRow2.spacing = 8;
+    btnRow2.distribution = UIStackViewDistributionFillEqually;
+    [btnRow2 addArrangedSubview:[self styledButton:@"Respawn" color:[UIColor colorWithRed:0.28 green:0.44 blue:0.78 alpha:1.0] action:@selector(onRespawnServer)]];
+    [btnRow2 addArrangedSubview:[self styledButton:@"Send Feed Bots" color:[UIColor colorWithRed:0.65 green:0.45 blue:0.15 alpha:1.0] action:@selector(onSendFeedBots)]];
+    [stack addArrangedSubview:btnRow2];
+
+    [self updateSliderLabels];
+}
+
+- (void)updateSliderLabels {
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    self.playerMassLabel.text = [NSString stringWithFormat:@"%.0f", cfg.playerStartMass];
+    self.botMassLabel.text = [NSString stringWithFormat:@"%.0f", cfg.botStartMass];
+    self.botCountLabel.text = [NSString stringWithFormat:@"%ld", (long)cfg.botCount];
+    self.zoomLabel.text = [NSString stringWithFormat:@"%.2fx", cfg.zoomMultiplier];
+    self.burstLabel.text = [NSString stringWithFormat:@"%ldx", (long)cfg.macroBurstCount];
+    self.intervalLabel.text = [NSString stringWithFormat:@"%ld ms", (long)cfg.macroIntervalMs];
+    self.feedBotLabel.text = [NSString stringWithFormat:@"%ld", (long)cfg.feedBotCount];
+}
+
+- (void)onPlayerMass:(UISlider *)s { AgarParityConfig.shared.playerStartMass = round(s.value / 5.0) * 5.0; [self updateSliderLabels]; }
+- (void)onBotMass:(UISlider *)s { AgarParityConfig.shared.botStartMass = round(s.value / 5.0) * 5.0; [self updateSliderLabels]; }
+- (void)onBotCount:(UISlider *)s { AgarParityConfig.shared.botCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
+- (void)onZoom:(UISlider *)s { AgarParityConfig.shared.zoomMultiplier = s.value; [self updateSliderLabels]; }
+- (void)onBurstCount:(UISlider *)s { AgarParityConfig.shared.macroBurstCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
+- (void)onIntervalMs:(UISlider *)s { AgarParityConfig.shared.macroIntervalMs = (NSInteger)(round(s.value / 5.0) * 5.0); [self updateSliderLabels]; }
+- (void)onFeedBots:(UISlider *)s { AgarParityConfig.shared.feedBotCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
+
+- (void)onToggleMacro:(UISwitch *)sw { AgarParityConfig.shared.macroEnabled = sw.isOn; [AgarParityConfig.shared save]; }
+- (void)onToggleSkins:(UISwitch *)sw { AgarParityConfig.shared.unlockAllSkins = sw.isOn; [AgarParityConfig.shared save]; }
+- (void)onToggleEmojis:(UISwitch *)sw { AgarParityConfig.shared.unlockAllEmojis = sw.isOn; [AgarParityConfig.shared save]; }
+- (void)onToggleBlockServers:(UISwitch *)sw { AgarParityConfig.shared.blockRealServers = sw.isOn; [AgarParityConfig.shared save]; }
+
+- (void)onApplyConfig {
+    [AgarParityConfig.shared save];
+    Class gpCls = NSClassFromString(@"GameplaySettings");
+    SEL sharedSel = NSSelectorFromString(@"sharedGameplaySettings");
+    SEL reloadSel = NSSelectorFromString(@"reload");
+    if (gpCls && [gpCls respondsToSelector:sharedSel]) {
+        id gp = ((id (*)(Class, SEL))objc_msgSend)(gpCls, sharedSel);
+        if (gp && [gp respondsToSelector:reloadSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(gp, reloadSel);
+        }
+    }
+    self.serverStatusLabel.text = @"Offline config saved & reloaded (restart match to apply).";
+}
+
+- (void)syncServerFieldsToConfig {
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    if (self.hostField.text.length > 0) cfg.customServerHost = self.hostField.text;
+    NSInteger port = [self.portField.text integerValue];
+    cfg.customServerPort = (port > 0 && port <= 65535) ? port : 34567;
+    if (self.nickField.text.length > 0) cfg.playerNickname = self.nickField.text;
+    [cfg save];
+}
+
+- (void)onConnectServer {
+    [self dismissKeyboard];
+    [self syncServerFieldsToConfig];
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    [AgarMacroServerClient.shared connectToHost:cfg.customServerHost
+                                           port:(uint16_t)cfg.customServerPort
+                                       nickname:cfg.playerNickname
+                                           skin:@""];
+    [self refreshServerStatus];
+}
+
+- (void)onDisconnectServer {
+    [AgarMacroServerClient.shared disconnect];
+    [self refreshServerStatus];
+}
+
+- (void)onRespawnServer {
+    [self syncServerFieldsToConfig];
+    [AgarMacroServerClient.shared sendRespawnWithNickname:AgarParityConfig.shared.playerNickname skin:@""];
+}
+
+- (void)onSendFeedBots {
+    [self syncServerFieldsToConfig];
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    [AgarMacroServerClient.shared sendFeedBotsCount:(uint8_t)cfg.feedBotCount
+                                               name:cfg.playerNickname
+                                               skin:@""];
+}
+
+- (void)refreshServerStatus {
+    AgarMacroServerClient *c = AgarMacroServerClient.shared;
+    self.serverStatusLabel.text = [NSString stringWithFormat:@"%@\nPing: %.0f ms | Server Mass: %.0f (%ld cells)",
+                                   c.statusText ?: @"Disconnected",
+                                   c.pingMs,
+                                   c.playerMass,
+                                   (long)c.liveCellCount];
+}
+
+@end
+
+extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
+    // 1. Config / Start-Mass / Bot Count dynamic overrides
+    AgarSwizzleClass([NSArray class],
+                     @selector(arrayWithContentsOfFile:),
+                     (IMP)HookedArrayWithContentsOfFile,
+                     &sOrigArrayWithContentsOfFile);
+    AgarSwizzleClass([NSDictionary class],
+                     @selector(dictionaryWithContentsOfFile:),
+                     (IMP)HookedDictionaryWithContentsOfFile,
+                     &sOrigDictWithContentsOfFile);
+    AgarSwizzleClass([NSJSONSerialization class],
+                     @selector(JSONObjectWithData:options:error:),
+                     (IMP)HookedJSONObjectWithData,
+                     &sOrigJSONObjectWithData);
+
+    // 2. Camera Zoom & Axis Forwarding
+    Class arenaView = NSClassFromString(@"BaseArenaView");
+    if (arenaView) {
+        AgarSwizzleInstance(arenaView,
+                            NSSelectorFromString(@"calculateZoom:cellAmount:"),
+                            (IMP)HookedCalculateZoom,
+                            &sOrigCalculateZoom);
+        AgarSwizzleInstance(arenaView,
+                            NSSelectorFromString(@"onInputAxisChanged:nearlyStopped:"),
+                            (IMP)HookedOnInputAxisChanged,
+                            &sOrigOnInputAxisChanged);
+    }
+
+    // 3. Macro Eject & Split Forwarding
+    Class controlsWidget = NSClassFromString(@"ControlsWidget");
+    if (controlsWidget) {
+        AgarSwizzleInstance(controlsWidget,
+                            NSSelectorFromString(@"shootMass"),
+                            (IMP)HookedControlsShootMass,
+                            &sOrigControlsShootMass);
+        AgarSwizzleInstance(controlsWidget,
+                            NSSelectorFromString(@"splitPlayer"),
+                            (IMP)HookedControlsSplitPlayer,
+                            &sOrigControlsSplitPlayer);
+    }
+
+    // 4. Offline Arena update hook
+    Class offlineState = NSClassFromString(@"OfflineModeArenaState");
+    if (offlineState) {
+        AgarSwizzleInstance(offlineState,
+                            NSSelectorFromString(@"update:"),
+                            (IMP)HookedOfflineArenaUpdate,
+                            &sOrigOfflineArenaUpdate);
+    }
+
+    // 5. Floating Mod Menu Attachment
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [AgarModMenuController.shared attachIfNeeded];
+        });
+    }];
+    [nc addObserverForName:UIWindowDidBecomeKeyNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        (void)note;
+        [AgarModMenuController.shared attachIfNeeded];
+    }];
+}

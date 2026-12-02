@@ -1,0 +1,109 @@
+#import "AgarParityConfig.h"
+#include <math.h>
+
+static NSString * const kKeyStartMass       = @"agar_mod_playerStartMass";
+static NSString * const kKeyBotStartMass    = @"agar_mod_botStartMass";
+static NSString * const kKeyBotCount        = @"agar_mod_botCount";
+static NSString * const kKeyZoomMult        = @"agar_mod_zoomMultiplier";
+static NSString * const kKeyMacroEnabled    = @"agar_mod_macroEnabled";
+static NSString * const kKeyMacroBurst      = @"agar_mod_macroBurstCount";
+static NSString * const kKeyMacroInterval   = @"agar_mod_macroIntervalMs";
+static NSString * const kKeyUnlockSkins     = @"agar_mod_unlockAllSkins";
+static NSString * const kKeyUnlockEmojis    = @"agar_mod_unlockAllEmojis";
+static NSString * const kKeyFreeCoins       = @"agar_mod_freeCoins";
+static NSString * const kKeyFreeDNA         = @"agar_mod_freeDNA";
+static NSString * const kKeyBlockServers    = @"agar_mod_blockRealServers";
+static NSString * const kKeyCustomSrvOn     = @"agar_mod_customServerEnabled";
+static NSString * const kKeyCustomSrvHost   = @"agar_mod_customServerHost";
+static NSString * const kKeyCustomSrvPort   = @"agar_mod_customServerPort";
+static NSString * const kKeyFeedBotCount    = @"agar_mod_feedBotCount";
+static NSString * const kKeyNickname        = @"agar_mod_nickname";
+
+@implementation AgarParityConfig
+
++ (AgarParityConfig *)shared {
+    static AgarParityConfig *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[AgarParityConfig alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud registerDefaults:@{
+            kKeyStartMass: @(10.0),
+            kKeyBotStartMass: @(40.0),
+            kKeyBotCount: @(60),
+            kKeyZoomMult: @(1.0),
+            kKeyMacroEnabled: @(YES),
+            kKeyMacroBurst: @(5),
+            kKeyMacroInterval: @(50),
+            kKeyUnlockSkins: @(YES),
+            kKeyUnlockEmojis: @(YES),
+            kKeyFreeCoins: @(999999),
+            kKeyFreeDNA: @(999999),
+            kKeyBlockServers: @(YES),
+            kKeyCustomSrvOn: @(NO),
+            kKeyCustomSrvHost: @"127.0.0.1",
+            kKeyCustomSrvPort: @(34567),
+            kKeyFeedBotCount: @(0),
+            kKeyNickname: @"Player"
+        }];
+        _playerStartMass = [ud doubleForKey:kKeyStartMass];
+        _botStartMass = [ud doubleForKey:kKeyBotStartMass];
+        _botCount = [ud integerForKey:kKeyBotCount];
+        _zoomMultiplier = [ud doubleForKey:kKeyZoomMult];
+        _macroEnabled = [ud boolForKey:kKeyMacroEnabled];
+        _macroBurstCount = [ud integerForKey:kKeyMacroBurst];
+        _macroIntervalMs = [ud integerForKey:kKeyMacroInterval];
+        _unlockAllSkins = [ud boolForKey:kKeyUnlockSkins];
+        _unlockAllEmojis = [ud boolForKey:kKeyUnlockEmojis];
+        _freeCoins = (NSUInteger)[ud integerForKey:kKeyFreeCoins];
+        _freeDNA = (NSUInteger)[ud integerForKey:kKeyFreeDNA];
+        _blockRealServers = [ud boolForKey:kKeyBlockServers];
+        _customServerEnabled = [ud boolForKey:kKeyCustomSrvOn];
+        _customServerHost = [[ud stringForKey:kKeyCustomSrvHost] copy] ?: @"127.0.0.1";
+        _customServerPort = [ud integerForKey:kKeyCustomSrvPort];
+        _feedBotCount = [ud integerForKey:kKeyFeedBotCount];
+        _playerNickname = [[ud stringForKey:kKeyNickname] copy] ?: @"Player";
+    }
+    return self;
+}
+
+- (void)save {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setDouble:_playerStartMass forKey:kKeyStartMass];
+    [ud setDouble:_botStartMass forKey:kKeyBotStartMass];
+    [ud setInteger:_botCount forKey:kKeyBotCount];
+    [ud setDouble:_zoomMultiplier forKey:kKeyZoomMult];
+    [ud setBool:_macroEnabled forKey:kKeyMacroEnabled];
+    [ud setInteger:_macroBurstCount forKey:kKeyMacroBurst];
+    [ud setInteger:_macroIntervalMs forKey:kKeyMacroInterval];
+    [ud setBool:_unlockAllSkins forKey:kKeyUnlockSkins];
+    [ud setBool:_unlockAllEmojis forKey:kKeyUnlockEmojis];
+    [ud setInteger:(NSInteger)_freeCoins forKey:kKeyFreeCoins];
+    [ud setInteger:(NSInteger)_freeDNA forKey:kKeyFreeDNA];
+    [ud setBool:_blockRealServers forKey:kKeyBlockServers];
+    [ud setBool:_customServerEnabled forKey:kKeyCustomSrvOn];
+    [ud setObject:_customServerHost forKey:kKeyCustomSrvHost];
+    [ud setInteger:_customServerPort forKey:kKeyCustomSrvPort];
+    [ud setInteger:_feedBotCount forKey:kKeyFeedBotCount];
+    [ud setObject:_playerNickname forKey:kKeyNickname];
+    [ud synchronize];
+}
+
+- (double)playerStartRadius {
+    double m = fmax(10.0, _playerStartMass);
+    return sqrt(m) * 10.0;
+}
+
+- (double)botStartRadius {
+    double m = fmax(10.0, _botStartMass);
+    return sqrt(m) * 10.0;
+}
+
+@end

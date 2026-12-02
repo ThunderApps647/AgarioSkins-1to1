@@ -1,0 +1,28 @@
+name: Build Original Mod Dylib
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'AgarOriginalMod/**'
+      - '.github/workflows/build-original-mod.yml'
+  workflow_dispatch:
+
+jobs:
+  build-dylib:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build libAgarParity.dylib (arm64 iphoneos)
+        run: |
+          chmod +x AgarOriginalMod/build_dylib.sh
+          bash AgarOriginalMod/build_dylib.sh
+
+      - name: Upload libAgarParity-arm64
+        uses: actions/upload-artifact@v4
+        with:
+          name: libAgarParity-arm64
+          path: AgarOriginalMod/build/libAgarParity.dylib
+          if-no-files-found: error
