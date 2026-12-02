@@ -144,24 +144,53 @@ def _patch_ftue_entries(entries: list) -> None:
 
 
 def patch_offline_configs(app_dir: Path) -> None:
+    def _patch_off_settings_list(entries: list) -> None:
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            k = entry.get("key", {}).get("_value")
+            v = entry.get("value")
+            if isinstance(v, dict):
+                if k in ("maxAllowedMatches", "maxRewardedMatchesPerDay", "churnThresholdInSecs"):
+                    v["_value"] = 999999
+                elif k == "isOfflineAvailable":
+                    v["_value"] = "YES"
+                elif k == "botRelativeSizeAdvantage":
+                    v["_value"] = 1.0
+                elif k == "maxDecayRateForBots":
+                    v["_value"] = 0.99922
+                elif k == "maxBotsInArena":
+                    v["_value"] = 45
+                elif k == "startingPopulationSize":
+                    v["_value"] = 25
+
+    def _patch_off_bots_list(entries: list) -> None:
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            adv = entry.get("advantage")
+            if isinstance(adv, dict) and "_value" in adv:
+                adv["_value"] = 1
+
     slice_settings = app_dir / "Slice_Offline Mode - Settings.plist"
     if slice_settings.exists():
         with slice_settings.open("rb") as f:
             entries = plistlib.load(f)
         if isinstance(entries, list):
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                k = entry.get("key", {}).get("_value")
-                v = entry.get("value")
-                if isinstance(v, dict):
-                    if k in ("maxAllowedMatches", "maxRewardedMatchesPerDay", "churnThresholdInSecs"):
-                        v["_value"] = 999999
-                    elif k == "isOfflineAvailable":
-                        v["_value"] = "YES"
+            _patch_off_settings_list(entries)
             with slice_settings.open("wb") as f:
                 plistlib.dump(entries, f)
             print("[config] Patched Slice_Offline Mode - Settings.plist")
+
+    slice_bots = app_dir / "Slice_Offline Mode - Bots.plist"
+    if slice_bots.exists():
+        with slice_bots.open("rb") as f:
+            bot_entries = plistlib.load(f)
+        if isinstance(bot_entries, list):
+            _patch_off_bots_list(bot_entries)
+            with slice_bots.open("wb") as f:
+                plistlib.dump(bot_entries, f)
+            print("[config] Patched Slice_Offline Mode - Bots.plist")
 
     slice_ftue = app_dir / "Slice_Default Settings - FTUE.plist"
     if slice_ftue.exists():
@@ -180,15 +209,13 @@ def patch_offline_configs(app_dir: Path) -> None:
         changed = False
         off = gc.get("Offline Mode - Settings")
         if isinstance(off, list):
-            for entry in off:
-                k = entry.get("key", {}).get("_value")
-                v = entry.get("value")
-                if isinstance(v, dict):
-                    if k in ("maxAllowedMatches", "maxRewardedMatchesPerDay", "churnThresholdInSecs"):
-                        v["_value"] = 999999
-                    elif k == "isOfflineAvailable":
-                        v["_value"] = "YES"
+            _patch_off_settings_list(off)
             changed = True
+        for bkey in ("Offline Mode - Bots", "Off. Solo Levelling - Bots", "Off. Solo Lev. Easy - Bots"):
+            bl = gc.get(bkey)
+            if isinstance(bl, list):
+                _patch_off_bots_list(bl)
+                changed = True
         ftue = gc.get("Default Settings - FTUE")
         if isinstance(ftue, list):
             _patch_ftue_entries(ftue)
@@ -203,8 +230,11 @@ def patch_offline_configs(app_dir: Path) -> None:
         vm = vm_root.get("valueMap")
         if isinstance(vm, dict):
             vm["k10_12_1"] = "YES"
+            for ck in ("k13_52_1", "k13_52_2", "k13_52_3", "k13_52_4", "k13_52_12"):
+                if ck in vm:
+                    vm[ck] = 1
             val_map_path.write_text(json.dumps(vm_root, separators=(",", ":")), encoding="utf-8")
-            print("[config] Patched ValueMap.json rapid fire (k10_12_1 = YES)")
+            print("[config] Patched ValueMap.json rapid fire (k10_12_1=YES, shootCooldown=1)")
 
     val_plist_path = app_dir / "ValueMap.plist"
     if val_plist_path.exists():

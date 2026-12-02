@@ -18,8 +18,11 @@ static IMP sOrigControlsMaybeShootMass = NULL;
 static IMP sOrigControlsSplitPlayer = NULL;
 static IMP sOrigArrayWithContentsOfFile = NULL;
 static IMP sOrigDictWithContentsOfFile = NULL;
+static IMP sOrigDataWithContentsOfFile = NULL;
+static IMP sOrigDataWithContentsOfFileOpts = NULL;
 static IMP sOrigJSONObjectWithData = NULL;
 static IMP sOrigOfflineArenaUpdate = NULL;
+static IMP sOrigSoftBodyCellInit = NULL;
 static __weak id sActiveControlsWidget = nil;
 
 static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
@@ -37,6 +40,10 @@ static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConf
             valDict[@"_value"] = @(maxBots);
         } else if ([keyName isEqualToString:@"startingPopulationSize"]) {
             valDict[@"_value"] = @(startPop);
+        } else if ([keyName isEqualToString:@"botRelativeSizeAdvantage"]) {
+            valDict[@"_value"] = @(1.0);
+        } else if ([keyName isEqualToString:@"maxDecayRateForBots"]) {
+            valDict[@"_value"] = @(0.99922);
         } else if ([keyName isEqualToString:@"maxAllowedMatches"]) {
             valDict[@"_value"] = @(999999);
         } else if ([keyName isEqualToString:@"maxRewardedMatchesPerDay"]) {
@@ -54,6 +61,10 @@ static void PatchOfflineBotsArrayInPlace(NSMutableArray *arr, AgarParityConfig *
     for (id item in arr) {
         if (![item isKindOfClass:[NSMutableDictionary class]]) continue;
         NSMutableDictionary *entry = (NSMutableDictionary *)item;
+        NSMutableDictionary *adv = [entry[@"advantage"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"advantage"] : nil;
+        if (adv && adv[@"_value"] != nil) {
+            adv[@"_value"] = @(1);
+        }
         NSMutableDictionary *initRad = [entry[@"initialRadius"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"initialRadius"] : nil;
         if (!initRad) continue;
         id inner = initRad[@"_value"];
@@ -78,6 +89,12 @@ static void PatchValueMapDictInPlace(NSMutableDictionary *valueMap, AgarParityCo
     for (NSString *k in keys) {
         if (valueMap[k] != nil) {
             valueMap[k] = @(startRad);
+        }
+    }
+    NSArray<NSString *> *shootCdKeys = @[@"k13_52_1", @"k13_52_2", @"k13_52_3", @"k13_52_4", @"k13_52_12"];
+    for (NSString *ck in shootCdKeys) {
+        if (valueMap[ck] != nil) {
+            valueMap[ck] = @(1);
         }
     }
     valueMap[@"k10_12_1"] = @"YES";
@@ -172,6 +189,85 @@ static id HookedDictionaryWithContentsOfFile(Class self, SEL _cmd, NSString *pat
     return result;
 }
 
+static NSData *AgarMaybePatchConfigDataForPath(NSData *data, NSString *path) {
+    if (![data isKindOfClass:[NSData class]] || data.length == 0 || !path) return data;
+    NSString *last = path.lastPathComponent;
+    BOOL isGameCfg = [last isEqualToString:@"GameConfiguration.json"];
+    BOOL isValMap = [last isEqualToString:@"ValueMap.json"];
+    BOOL isOffSet = [last isEqualToString:@"Slice_Offline Mode - Settings.plist"];
+    BOOL isOffBots = [last isEqualToString:@"Slice_Offline Mode - Bots.plist"] ||
+                     [last isEqualToString:@"Slice_Off. Solo Levelling - Bots.plist"] ||
+                     [last isEqualToString:@"Slice_Off. Solo Lev. Easy - Bots.plist"];
+    BOOL isFtue = [last isEqualToString:@"Slice_Default Settings - FTUE.plist"];
+    if (!isGameCfg && !isValMap && !isOffSet && !isOffBots && !isFtue) return data;
+
+    @try {
+        AgarParityConfig *cfg = AgarParityConfig.shared;
+        if (isGameCfg || isValMap) {
+            id (*origJSON)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **) =
+                (id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))sOrigJSONObjectWithData;
+            id parsed = origJSON
+                ? origJSON([NSJSONSerialization class], @selector(JSONObjectWithData:options:error:), data, NSJSONReadingMutableContainers, nil)
+                : [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil];
+            if (![parsed isKindOfClass:[NSMutableDictionary class]]) return data;
+            NSMutableDictionary *root = (NSMutableDictionary *)parsed;
+            if (isValMap && [root[@"valueMap"] isKindOfClass:[NSMutableDictionary class]]) {
+                PatchValueMapDictInPlace(root[@"valueMap"], cfg);
+            } else if (isGameCfg && [root[@"gameConfig"] isKindOfClass:[NSMutableDictionary class]]) {
+                NSMutableDictionary *gc = root[@"gameConfig"];
+                if ([gc[@"Offline Mode - Settings"] isKindOfClass:[NSMutableArray class]]) {
+                    PatchOfflineSettingsArrayInPlace(gc[@"Offline Mode - Settings"], cfg);
+                }
+                for (NSString *bk in @[@"Offline Mode - Bots", @"Off. Solo Levelling - Bots", @"Off. Solo Lev. Easy - Bots"]) {
+                    if ([gc[bk] isKindOfClass:[NSMutableArray class]]) {
+                        PatchOfflineBotsArrayInPlace(gc[bk], cfg);
+                    }
+                }
+                if ([gc[@"Default Settings - FTUE"] isKindOfClass:[NSMutableArray class]]) {
+                    PatchFTUEArrayInPlace(gc[@"Default Settings - FTUE"]);
+                }
+            }
+            NSData *outData = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+            return outData ?: data;
+        } else {
+            NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
+            id parsed = [NSPropertyListSerialization propertyListWithData:data
+                                                                  options:NSPropertyListMutableContainersAndLeaves
+                                                                   format:&fmt
+                                                                    error:nil];
+            if (![parsed isKindOfClass:[NSMutableArray class]]) return data;
+            NSMutableArray *arr = (NSMutableArray *)parsed;
+            if (isOffSet) PatchOfflineSettingsArrayInPlace(arr, cfg);
+            else if (isOffBots) PatchOfflineBotsArrayInPlace(arr, cfg);
+            else if (isFtue) PatchFTUEArrayInPlace(arr);
+            NSData *outData = [NSPropertyListSerialization dataWithPropertyList:arr format:fmt options:0 error:nil];
+            return outData ?: data;
+        }
+    } @catch (...) {
+        return data;
+    }
+}
+
+static __thread BOOL tInDataFileHook = NO;
+
+static id HookedDataWithContentsOfFile(Class self, SEL _cmd, NSString *path) {
+    id result = ((id (*)(Class, SEL, NSString *))sOrigDataWithContentsOfFile)(self, _cmd, path);
+    if (tInDataFileHook || !result) return result;
+    tInDataFileHook = YES;
+    id patched = AgarMaybePatchConfigDataForPath(result, path);
+    tInDataFileHook = NO;
+    return patched;
+}
+
+static id HookedDataWithContentsOfFileOpts(Class self, SEL _cmd, NSString *path, NSDataReadingOptions opts, NSError **err) {
+    id result = ((id (*)(Class, SEL, NSString *, NSDataReadingOptions, NSError **))sOrigDataWithContentsOfFileOpts)(self, _cmd, path, opts, err);
+    if (tInDataFileHook || !result) return result;
+    tInDataFileHook = YES;
+    id patched = AgarMaybePatchConfigDataForPath(result, path);
+    tInDataFileHook = NO;
+    return patched;
+}
+
 static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **error) {
     id result = ((id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))sOrigJSONObjectWithData)(self, _cmd, data, opt, error);
     if (![result isKindOfClass:[NSDictionary class]]) return result;
@@ -232,8 +328,11 @@ static void AgarClearShootCooldowns(id controlsWidget) {
     }
     Ivar cdIvar = class_getInstanceVariable(cls, "_shootCooldown");
     if (cdIvar) {
-        // Cooldown struct starts with uint8_t _value at +0
-        *((uint8_t *)((uint8_t *)(__bridge void *)controlsWidget + ivar_getOffset(cdIvar))) = 0;
+        // Cooldown layout: +0 uint8_t _value, +4 int32_t _cooldown (ms), +8 int64_t start (ns)
+        uint8_t *base = (uint8_t *)(__bridge void *)controlsWidget + ivar_getOffset(cdIvar);
+        *((uint8_t *)(base + 0)) = 0;
+        *((uint32_t *)(base + 4)) = 0;
+        *((int64_t *)(base + 8)) = 0;
     }
 }
 
@@ -242,26 +341,33 @@ static void HookedControlsSetupControls(id self, SEL _cmd) {
     if (sOrigControlsSetupControls) {
         ((void (*)(id, SEL))sOrigControlsSetupControls)(self, _cmd);
     }
+    AgarClearShootCooldowns(self);
 }
 
 static void AgarFireMacroEjectOnce(id stateMachine) {
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    NSInteger pulses = cfg.macroBurstCount >= 4 ? 2 : 1;
     id cw = sActiveControlsWidget;
     if (cw && sOrigControlsShootMass) {
-        AgarClearShootCooldowns(cw);
-        ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
+        for (NSInteger i = 0; i < pulses; i++) {
+            AgarClearShootCooldowns(cw);
+            ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
+        }
     } else if (stateMachine) {
         SEL topSel = NSSelectorFromString(@"currentStateInstance");
         if ([stateMachine respondsToSelector:topSel]) {
             id inst = ((id (*)(id, SEL))objc_msgSend)(stateMachine, topSel);
             SEL onShootSel = NSSelectorFromString(@"onShoot");
             if (inst && [inst respondsToSelector:onShootSel]) {
-                ((void (*)(id, SEL))objc_msgSend)(inst, onShootSel);
+                for (NSInteger i = 0; i < pulses; i++) {
+                    ((void (*)(id, SEL))objc_msgSend)(inst, onShootSel);
+                }
             }
         }
     }
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
-        [client sendEjectTimes:1];
+        [client sendEjectTimes:(uint8_t)pulses];
     }
 }
 
@@ -330,6 +436,63 @@ static void HookedControlsSplitPlayer(id self, SEL _cmd) {
 
 static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     ((void (*)(id, SEL, float))sOrigOfflineArenaUpdate)(self, _cmd, dt);
+}
+
+static NSString *AgarCustomBotNameForSeed(uintptr_t seed, const void *cellState) {
+    static NSArray<NSString *> *names = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = @[
+            @"Doge", @"Sanik", @"Wun Wun", @"Sir", @"Poker Face", @"Moustache", @"Ayy Lmao",
+            @"Moon", @"Earth", @"Mars", @"NASA", @"USA", @"China", @"Russia", @"Turkey",
+            @"Poland", @"Germany", @"France", @"Italy", @"Spain", @"Japan", @"Brazil",
+            @"Mexico", @"Canada", @"Texas", @"Scotland", @"Ukraine", @"Greece", @"Sealand",
+            @"Steam", @"Reddit", @"Facebook", @"Google", @"Wikipedia", @"Piccolo", @"Goku",
+            @"Vegeta", @"Spy", @"Obama", @"Feed Me", @"Don't Eat", @"Pro", @"Jumbo",
+            @"TyT", @"W = Team", @"Split Me", @"Tiny", @"King", @"Noob"
+        ];
+    });
+    uint32_t h = (uint32_t)((seed >> 4) ^ (seed >> 13));
+    if (cellState) {
+        const uint32_t *u = (const uint32_t *)cellState;
+        h ^= u[0] * 2654435761U;
+    }
+    return names[h % names.count];
+}
+
+static id HookedSoftBodyCellInit(id self,
+                                 SEL _cmd,
+                                 const void *cellState,
+                                 NSString *name,
+                                 BOOL isShopCell,
+                                 BOOL isPartyCell,
+                                 BOOL isSkinEditorCell,
+                                 BOOL isSoloLevellingCell) {
+    if (!isShopCell && !isSkinEditorCell && name.length > 0 && AgarParityConfig.shared.blockRealServers) {
+        NSString *cfgNick = AgarParityConfig.shared.playerNickname ?: @"";
+        NSString *udNick = @"";
+        Class appCls = NSClassFromString(@"Application");
+        SEL sharedSel = NSSelectorFromString(@"sharedApplication");
+        if (appCls && [appCls respondsToSelector:sharedSel]) {
+            id app = ((id (*)(Class, SEL))objc_msgSend)(appCls, sharedSel);
+            SEL udSel = NSSelectorFromString(@"userData");
+            SEL nickSel = NSSelectorFromString(@"nickname");
+            if (app && [app respondsToSelector:udSel]) {
+                id ud = ((id (*)(id, SEL))objc_msgSend)(app, udSel);
+                if (ud && [ud respondsToSelector:nickSel]) {
+                    id n = ((id (*)(id, SEL))objc_msgSend)(ud, nickSel);
+                    if ([n isKindOfClass:[NSString class]]) udNick = (NSString *)n;
+                }
+            }
+        }
+        BOOL isMyNick = (cfgNick.length > 0 && [name isEqualToString:cfgNick]) ||
+                        (udNick.length > 0 && [name isEqualToString:udNick]);
+        if (!isMyNick) {
+            name = AgarCustomBotNameForSeed((uintptr_t)cellState ^ (uintptr_t)(__bridge void *)self, cellState);
+        }
+    }
+    return ((id (*)(id, SEL, const void *, NSString *, BOOL, BOOL, BOOL, BOOL))sOrigSoftBodyCellInit)(
+        self, _cmd, cellState, name, isShopCell, isPartyCell, isSkinEditorCell, isSoloLevellingCell);
 }
 
 } // namespace
@@ -1291,10 +1454,27 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                      @selector(dictionaryWithContentsOfFile:),
                      (IMP)HookedDictionaryWithContentsOfFile,
                      &sOrigDictWithContentsOfFile);
+    AgarSwizzleClass([NSData class],
+                     @selector(dataWithContentsOfFile:),
+                     (IMP)HookedDataWithContentsOfFile,
+                     &sOrigDataWithContentsOfFile);
+    AgarSwizzleClass([NSData class],
+                     @selector(dataWithContentsOfFile:options:error:),
+                     (IMP)HookedDataWithContentsOfFileOpts,
+                     &sOrigDataWithContentsOfFileOpts);
     AgarSwizzleClass([NSJSONSerialization class],
                      @selector(JSONObjectWithData:options:error:),
                      (IMP)HookedJSONObjectWithData,
                      &sOrigJSONObjectWithData);
+
+    // 1b. Custom offline bot names
+    Class cellViewCls = NSClassFromString(@"SoftBodyCellView");
+    if (cellViewCls) {
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"initWithCellState:name:isShopCell:isPartyCell:isSkinEditorCell:isSoloLevellingCell:"),
+                            (IMP)HookedSoftBodyCellInit,
+                            &sOrigSoftBodyCellInit);
+    }
 
     // 2. Camera Zoom & Axis Forwarding
     Class arenaView = NSClassFromString(@"BaseArenaView");

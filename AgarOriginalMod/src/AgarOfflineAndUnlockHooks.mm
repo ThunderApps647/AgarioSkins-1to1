@@ -70,10 +70,17 @@ static BOOL ShouldBlockRequest(NSURLRequest *request) {
     for (NSString *tok in adAndAnalyticsTokens) {
         if ([lh containsString:tok]) return YES;
     }
-    if ([lh isEqualToString:@"configs.agario.miniclippt.com"] ||
-        [lh isEqualToString:@"sereng-prod-bacon-cdn.agario.miniclippt.com"] ||
-        [lh hasSuffix:@".cloudfront.net"] ||
-        [lh containsString:@"bacon-cdn"]) {
+    if ([lh hasPrefix:@"mobile-live"] ||
+        [lh containsString:@"newsfeed"] ||
+        [lh isEqualToString:@"cm.sereng.miniclippt.com"] ||
+        [lh containsString:@"goliath"]) {
+        return YES;
+    }
+    if ([lh hasSuffix:@".agario.miniclippt.com"] &&
+        ([lh hasPrefix:@"configs"] || [lh containsString:@"cdn"] || [lh containsString:@"static"] || [lh containsString:@"asset"] || [lh containsString:@"skin"])) {
+        return NO;
+    }
+    if ([lh hasSuffix:@".cloudfront.net"] || [lh containsString:@"bacon-cdn"]) {
         return NO;
     }
     for (NSString *ext in assetAllowExts) {
@@ -450,6 +457,30 @@ static IMP gOrigUserInfoJoinedLevel = NULL;
 static IMP gOrigUserInfoHasActiveBoost = NULL;
 static IMP gOrigUserInfoBoostMultiplier = NULL;
 static IMP gOrigUserSettingsShowEmoji = NULL;
+static IMP gOrigUserSettingsShowSkins = NULL;
+static IMP gOrigHudSetupOffline = NULL;
+static IMP gOrigHudSetupOfflineSolo = NULL;
+
+static void Agar_hudSetupOffline(id self, SEL _cmd) {
+    if (gOrigHudSetupOffline) ((void (*)(id, SEL))gOrigHudSetupOffline)(self, _cmd);
+    SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
+    if ([self respondsToSelector:addEmojiSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
+    }
+}
+
+static void Agar_hudSetupOfflineSolo(id self, SEL _cmd) {
+    if (gOrigHudSetupOfflineSolo) ((void (*)(id, SEL))gOrigHudSetupOfflineSolo)(self, _cmd);
+    SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
+    if ([self respondsToSelector:addEmojiSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
+    }
+}
+
+static BOOL Agar_userSettingsShowSkins(id self, SEL _cmd) {
+    if ([AgarParityConfig shared].unlockAllSkins) return YES;
+    return gOrigUserSettingsShowSkins ? ((BOOL (*)(id, SEL))gOrigUserSettingsShowSkins)(self, _cmd) : YES;
+}
 
 static int Agar_userInfoLevel(id self, SEL _cmd) {
     AgarSyncUserInfoIvars(self);
@@ -691,6 +722,13 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"maybeUpdateSettingsOnServer"), (IMP)Agar_userSettingsMaybeUpdateServer, NULL);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"unknownSkinFallbackEquip"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showEmojiWidget"), (IMP)Agar_userSettingsShowEmoji, &gOrigUserSettingsShowEmoji);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showSkins"), (IMP)Agar_userSettingsShowSkins, &gOrigUserSettingsShowSkins);
+    }
+
+    Class hudCls = NSClassFromString(@"Hud");
+    if (hudCls) {
+        AgarSwizzleInstance(hudCls, NSSelectorFromString(@"setupOfflineHud"), (IMP)Agar_hudSetupOffline, &gOrigHudSetupOffline);
+        AgarSwizzleInstance(hudCls, NSSelectorFromString(@"setupOfflineSoloLevellingHud"), (IMP)Agar_hudSetupOfflineSolo, &gOrigHudSetupOfflineSolo);
     }
 
     Class offlineStateCls = NSClassFromString(@"OfflineModeArenaState");
