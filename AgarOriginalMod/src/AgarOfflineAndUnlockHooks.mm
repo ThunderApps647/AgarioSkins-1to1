@@ -114,6 +114,70 @@ static IMP gOrigGoToState = NULL;
 static IMP gOrigGoToStateCond = NULL;
 static IMP gOrigPlayAppropriate = NULL;
 static IMP gOrigOfflineHandleParams = NULL;
+static IMP gOrigMenuMainEnter = NULL;
+
+static void AgarDismissLoadingIfPresent(id sm) {
+    if (!sm) return;
+    SEL onStackSel = NSSelectorFromString(@"isStateOnStack:");
+    SEL instSel = NSSelectorFromString(@"instanceOfState:");
+    SEL leaveSel = NSSelectorFromString(@"leaveApplicationStateFromTop:");
+    SEL dismissSel = NSSelectorFromString(@"markForDismiss");
+    if ([sm respondsToSelector:onStackSel]) {
+        BOOL hasLoading = ((BOOL (*)(id, SEL, unsigned int))objc_msgSend)(sm, onStackSel, 45);
+        if (hasLoading) {
+            if ([sm respondsToSelector:instSel]) {
+                id loading = ((id (*)(id, SEL, unsigned int))objc_msgSend)(sm, instSel, 45);
+                if (loading && [loading respondsToSelector:dismissSel]) {
+                    ((void (*)(id, SEL))objc_msgSend)(loading, dismissSel);
+                }
+            }
+            if ([sm respondsToSelector:leaveSel]) {
+                ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, leaveSel, 45);
+            }
+        }
+    }
+}
+
+static void AgarKickMenuMainVisible(id mm) {
+    if (!mm) return;
+    SEL enterAnimSel = NSSelectorFromString(@"enterAnimation");
+    SEL enableInputSel = NSSelectorFromString(@"enableInput");
+    if ([mm respondsToSelector:enterAnimSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(mm, enterAnimSel);
+    }
+    if ([mm respondsToSelector:enableInputSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(mm, enableInputSel);
+    }
+}
+
+static void AgarForceShowMainMenu(void) {
+    id sm = GetStateMachine();
+    if (!sm) return;
+    AgarDismissLoadingIfPresent(sm);
+    ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, NSSelectorFromString(@"goToApplicationState:"), 1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id curSm = GetStateMachine();
+        if (!curSm) return;
+        AgarDismissLoadingIfPresent(curSm);
+        SEL instSel = NSSelectorFromString(@"instanceOfState:");
+        if ([curSm respondsToSelector:instSel]) {
+            id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
+            AgarKickMenuMainVisible(mm);
+        }
+    });
+}
+
+static double Agar_menuMainEnter(id self, SEL _cmd, unsigned long long prevState, BOOL fromStack) {
+    double r = gOrigMenuMainEnter
+        ? ((double (*)(id, SEL, unsigned long long, BOOL))gOrigMenuMainEnter)(self, _cmd, prevState, fromStack)
+        : 0.0;
+    __weak id weakMM = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AgarDismissLoadingIfPresent(GetStateMachine());
+        AgarKickMenuMainVisible(weakMM);
+    });
+    return r;
+}
 
 static void Agar_goToApplicationState(id self, SEL _cmd, unsigned int stateId) {
     // Redirect MenuLogin (4) -> MenuMain (1)
@@ -128,20 +192,17 @@ static void Agar_goToApplicationStateCond(id self, SEL _cmd, unsigned int stateI
 
 static void Agar_showMenuConn(id self, SEL _cmd, BOOL connected) {
     (void)self; (void)_cmd; (void)connected;
-    id sm = GetStateMachine();
-    if (sm) ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, NSSelectorFromString(@"goToApplicationState:"), 1);
+    AgarForceShowMainMenu();
 }
 
 static void Agar_showMenuNoConn(id self, SEL _cmd) {
     (void)self; (void)_cmd;
-    id sm = GetStateMachine();
-    if (sm) ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, NSSelectorFromString(@"goToApplicationState:"), 1);
+    AgarForceShowMainMenu();
 }
 
 static void Agar_showMenuAutoLogin(id self, SEL _cmd, BOOL autoLogin) {
     (void)self; (void)_cmd; (void)autoLogin;
-    id sm = GetStateMachine();
-    if (sm) ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, NSSelectorFromString(@"goToApplicationState:"), 1);
+    AgarForceShowMainMenu();
 }
 
 static void Agar_playAppropriateClassicGameMode(id self, SEL _cmd) {
@@ -291,6 +352,12 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsPotionsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"playButtonCallback"), (IMP)Agar_playButtonCallback, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"enterWithPreviousState:fromStack:"), (IMP)Agar_menuMainEnter, &gOrigMenuMainEnter);
+    }
+
+    Class menuMainViewCls = NSClassFromString(@"MenuMainView");
+    if (menuMainViewCls) {
+        AgarSwizzleInstance(menuMainViewCls, NSSelectorFromString(@"skipEnterAnimation"), (IMP)Agar_alwaysNO, NULL);
     }
 
     Class offlineStateCls = NSClassFromString(@"OfflineModeArenaState");

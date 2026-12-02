@@ -229,6 +229,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 @property (nonatomic, strong) UILabel *burstLabel;
 @property (nonatomic, strong) UILabel *intervalLabel;
 @property (nonatomic, strong) UILabel *feedBotLabel;
+@property (nonatomic, strong) UILabel *gameStateLabel;
 @property (nonatomic, strong) UILabel *serverStatusLabel;
 @property (nonatomic, strong) UITextField *hostField;
 @property (nonatomic, strong) UITextField *portField;
@@ -545,6 +546,23 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
         [stack.widthAnchor constraintEqualToAnchor:scroll.widthAnchor constant:-32]
     ]];
 
+    [stack addArrangedSubview:[self sectionLabel:@"QUICK LAUNCH"]];
+    UILabel *gsLbl = [[UILabel alloc] init];
+    gsLbl.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    gsLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    gsLbl.text = @"State: ...";
+    self.gameStateLabel = gsLbl;
+    [stack addArrangedSubview:gsLbl];
+
+    UIStackView *qlRow = [[UIStackView alloc] init];
+    qlRow.axis = UILayoutConstraintAxisHorizontal;
+    qlRow.spacing = 8;
+    qlRow.distribution = UIStackViewDistributionFillEqually;
+    [qlRow addArrangedSubview:[self styledButton:@"Play Offline Classic" color:[UIColor colorWithRed:0.15 green:0.68 blue:0.42 alpha:1.0] action:@selector(onQuickPlayOffline)]];
+    [qlRow addArrangedSubview:[self styledButton:@"Main Menu" color:[UIColor colorWithRed:0.22 green:0.46 blue:0.82 alpha:1.0] action:@selector(onQuickMainMenu)]];
+    [stack addArrangedSubview:qlRow];
+    [stack addArrangedSubview:[self styledButton:@"Open Skins Shop" color:[UIColor colorWithRed:0.55 green:0.35 blue:0.78 alpha:1.0] action:@selector(onQuickSkins)]];
+
     [stack addArrangedSubview:[self sectionLabel:@"OFFLINE ENGINE & CAMERA"]];
     UILabel *l1 = nil, *l2 = nil, *l3 = nil, *l4 = nil;
     [stack addArrangedSubview:[self sliderRowWithTitle:@"Player Start Mass" min:10 max:2000 value:cfg.playerStartMass valueLabel:&l1 action:@selector(onPlayerMass:)]];
@@ -691,7 +709,95 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
                                                skin:@""];
 }
 
+- (id)currentGameStateMachine {
+    Class appCls = NSClassFromString(@"Application");
+    if (!appCls) return nil;
+    SEL sharedSel = NSSelectorFromString(@"sharedApplication");
+    if (![appCls respondsToSelector:sharedSel]) return nil;
+    id app = ((id (*)(id, SEL))objc_msgSend)(appCls, sharedSel);
+    SEL smSel = NSSelectorFromString(@"stateMachine");
+    if (!app || ![app respondsToSelector:smSel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(app, smSel);
+}
+
+- (void)dismissLoadingStateIfStacked:(id)sm {
+    if (!sm) return;
+    SEL onStackSel = NSSelectorFromString(@"isStateOnStack:");
+    SEL instSel = NSSelectorFromString(@"instanceOfState:");
+    SEL leaveSel = NSSelectorFromString(@"leaveApplicationStateFromTop:");
+    SEL dismissSel = NSSelectorFromString(@"markForDismiss");
+    if ([sm respondsToSelector:onStackSel] && ((BOOL (*)(id, SEL, unsigned int))objc_msgSend)(sm, onStackSel, 45)) {
+        if ([sm respondsToSelector:instSel]) {
+            id loading = ((id (*)(id, SEL, unsigned int))objc_msgSend)(sm, instSel, 45);
+            if (loading && [loading respondsToSelector:dismissSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(loading, dismissSel);
+            }
+        }
+        if ([sm respondsToSelector:leaveSel]) {
+            ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, leaveSel, 45);
+        }
+    }
+}
+
+- (void)onQuickPlayOffline {
+    [self closePanel];
+    id sm = [self currentGameStateMachine];
+    if (!sm) return;
+    [self dismissLoadingStateIfStacked:sm];
+    SEL playSel = NSSelectorFromString(@"playOfflineClassicGame");
+    if ([sm respondsToSelector:playSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
+    }
+}
+
+- (void)onQuickMainMenu {
+    [self closePanel];
+    id sm = [self currentGameStateMachine];
+    if (!sm) return;
+    [self dismissLoadingStateIfStacked:sm];
+    SEL goSel = NSSelectorFromString(@"goToApplicationState:");
+    if ([sm respondsToSelector:goSel]) {
+        ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 1);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id curSm = [self currentGameStateMachine];
+        SEL instSel = NSSelectorFromString(@"instanceOfState:");
+        if (curSm && [curSm respondsToSelector:instSel]) {
+            id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
+            if (mm) {
+                SEL enterAnimSel = NSSelectorFromString(@"enterAnimation");
+                SEL enableInputSel = NSSelectorFromString(@"enableInput");
+                if ([mm respondsToSelector:enterAnimSel]) ((void (*)(id, SEL))objc_msgSend)(mm, enterAnimSel);
+                if ([mm respondsToSelector:enableInputSel]) ((void (*)(id, SEL))objc_msgSend)(mm, enableInputSel);
+            }
+        }
+    });
+}
+
+- (void)onQuickSkins {
+    [self closePanel];
+    id sm = [self currentGameStateMachine];
+    if (!sm) return;
+    [self dismissLoadingStateIfStacked:sm];
+    SEL goSel = NSSelectorFromString(@"goToApplicationState:");
+    if ([sm respondsToSelector:goSel]) {
+        ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 20);
+    }
+}
+
 - (void)refreshServerStatus {
+    id sm = [self currentGameStateMachine];
+    if (sm) {
+        SEL curSel = NSSelectorFromString(@"currentState");
+        SEL topSel = NSSelectorFromString(@"currentStateInstance");
+        unsigned int curId = [sm respondsToSelector:curSel] ? ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel) : 0;
+        id inst = [sm respondsToSelector:topSel] ? ((id (*)(id, SEL))objc_msgSend)(sm, topSel) : nil;
+        NSString *clsName = inst ? NSStringFromClass([inst class]) : @"none";
+        self.gameStateLabel.text = [NSString stringWithFormat:@"State: %u (%@)", curId, clsName];
+    } else {
+        self.gameStateLabel.text = @"State: unavailable";
+    }
+
     AgarMacroServerClient *c = AgarMacroServerClient.shared;
     self.serverStatusLabel.text = [NSString stringWithFormat:@"%@\nPing: %.0f ms | Server Mass: %.0f (%ld cells)",
                                    c.statusText ?: @"Disconnected",
