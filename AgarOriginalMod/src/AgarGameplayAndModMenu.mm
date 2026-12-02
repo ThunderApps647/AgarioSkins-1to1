@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
+#include <string>
 
 extern "C" void AgarEnsurePostLoginServices(void);
 extern "C" void AgarKickMenuMainVisibleObj(id mm);
@@ -21,9 +22,12 @@ static IMP sOrigDictWithContentsOfFile = NULL;
 static IMP sOrigDataWithContentsOfFile = NULL;
 static IMP sOrigDataWithContentsOfFileOpts = NULL;
 static IMP sOrigJSONObjectWithData = NULL;
+static IMP sOrigBundlePathForRes = NULL;
+static IMP sOrigBundlePathForResDir = NULL;
 static IMP sOrigOfflineArenaUpdate = NULL;
 static IMP sOrigSoftBodyCellInit = NULL;
 static __weak id sActiveControlsWidget = nil;
+static __weak id sActiveArenaView = nil;
 
 static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
     NSInteger maxBots = cfg.botCount;
@@ -268,6 +272,81 @@ static id HookedDataWithContentsOfFileOpts(Class self, SEL _cmd, NSString *path,
     return patched;
 }
 
+static __thread BOOL tInBundlePathHook = NO;
+
+static NSString *AgarRewriteBundledConfigPlistPath(NSString *origPath, NSString *resName) {
+    if (!origPath.length || !resName.length) return origPath;
+    BOOL isGc = [resName isEqualToString:@"GameConfiguration"];
+    BOOL isVm = [resName isEqualToString:@"ValueMap"];
+    if (!isGc && !isVm) return origPath;
+
+    @try {
+        NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+        NSString *cacheDir = caches.firstObject ?: NSTemporaryDirectory();
+        NSString *outPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"AgarParity_%@.plist", resName]];
+
+        NSData *srcData = [NSData dataWithContentsOfFile:origPath];
+        if (!srcData.length) return origPath;
+
+        NSPropertyListFormat fmt = NSPropertyListBinaryFormat_v1_0;
+        id parsed = [NSPropertyListSerialization propertyListWithData:srcData
+                                                              options:NSPropertyListMutableContainersAndLeaves
+                                                               format:&fmt
+                                                                error:nil];
+        if (![parsed isKindOfClass:[NSMutableDictionary class]]) return origPath;
+
+        NSMutableDictionary *root = (NSMutableDictionary *)parsed;
+        AgarParityConfig *cfg = AgarParityConfig.shared;
+        if (isVm && [root[@"valueMap"] isKindOfClass:[NSMutableDictionary class]]) {
+            PatchValueMapDictInPlace(root[@"valueMap"], cfg);
+        } else if (isGc && [root[@"gameConfig"] isKindOfClass:[NSMutableDictionary class]]) {
+            NSMutableDictionary *gc = root[@"gameConfig"];
+            if ([gc[@"Offline Mode - Settings"] isKindOfClass:[NSMutableArray class]]) {
+                PatchOfflineSettingsArrayInPlace(gc[@"Offline Mode - Settings"], cfg);
+            }
+            for (NSString *bk in @[@"Offline Mode - Bots", @"Off. Solo Levelling - Bots", @"Off. Solo Lev. Easy - Bots"]) {
+                if ([gc[bk] isKindOfClass:[NSMutableArray class]]) {
+                    PatchOfflineBotsArrayInPlace(gc[bk], cfg);
+                }
+            }
+            if ([gc[@"Default Settings - FTUE"] isKindOfClass:[NSMutableArray class]]) {
+                PatchFTUEArrayInPlace(gc[@"Default Settings - FTUE"]);
+            }
+        }
+
+        NSData *outData = [NSPropertyListSerialization dataWithPropertyList:root
+                                                                    format:NSPropertyListBinaryFormat_v1_0
+                                                                   options:0
+                                                                     error:nil];
+        if (outData.length && [outData writeToFile:outPath atomically:YES]) {
+            return outPath;
+        }
+    } @catch (...) {
+        return origPath;
+    }
+    return origPath;
+}
+
+static NSString *HookedBundlePathForResource(id self, SEL _cmd, NSString *name, NSString *ext) {
+    NSString *orig = ((NSString * (*)(id, SEL, NSString *, NSString *))sOrigBundlePathForRes)(self, _cmd, name, ext);
+    if (tInBundlePathHook || !orig || ![ext isEqualToString:@"plist"]) return orig;
+    if (![name isEqualToString:@"GameConfiguration"] && ![name isEqualToString:@"ValueMap"]) return orig;
+    tInBundlePathHook = YES;
+    NSString *rewritten = AgarRewriteBundledConfigPlistPath(orig, name);
+    tInBundlePathHook = NO;
+    return rewritten;
+}
+
+static NSString *HookedBundlePathForResourceInDir(id self, SEL _cmd, NSString *name, NSString *ext, NSString *subpath) {
+    NSString *orig = ((NSString * (*)(id, SEL, NSString *, NSString *, NSString *))sOrigBundlePathForResDir)(self, _cmd, name, ext, subpath);
+    if (tInBundlePathHook || !orig || ![ext isEqualToString:@"plist"]) return orig;
+    if (![name isEqualToString:@"GameConfiguration"] && ![name isEqualToString:@"ValueMap"]) return orig;
+    tInBundlePathHook = YES;
+    NSString *rewritten = AgarRewriteBundledConfigPlistPath(orig, name);
+    tInBundlePathHook = NO;
+    return rewritten;
+}
+
 static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **error) {
     id result = ((id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))sOrigJSONObjectWithData)(self, _cmd, data, opt, error);
     if (![result isKindOfClass:[NSDictionary class]]) return result;
@@ -299,6 +378,7 @@ static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONRea
 }
 
 static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellAmount) {
+    sActiveArenaView = self;
     float baseZoom = ((float (*)(id, SEL, float, int))sOrigCalculateZoom)(self, _cmd, totalRadius, cellAmount);
     float mult = (float)AgarParityConfig.shared.zoomMultiplier;
     if (mult < 0.25f) mult = 0.25f;
@@ -307,6 +387,7 @@ static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellA
 }
 
 static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopped) {
+    sActiveArenaView = self;
     ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, axis, stopped);
 
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
@@ -502,7 +583,10 @@ static id HookedSoftBodyCellInit(id self,
 @interface AgarModMenuController : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) UIButton *floatingButton;
 @property (nonatomic, strong) UIButton *macroButton;
+@property (nonatomic, strong) UIButton *emoteButton;
+@property (nonatomic, strong) UIView *emoteBar;
 @property (nonatomic, assign) BOOL macroButtonUserPositioned;
+@property (nonatomic, assign) BOOL emoteButtonUserPositioned;
 @property (nonatomic, strong) NSTimer *macroFireTimer;
 @property (nonatomic, strong) NSTimer *hudVisibilityTimer;
 @property (nonatomic, strong) UIView *backdropView;
@@ -683,18 +767,79 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
             self.macroButton = mbtn;
         }
 
+        if (!self.emoteButton) {
+            UIButton *ebtn = [UIButton buttonWithType:UIButtonTypeCustom];
+            CGFloat defX = MAX(16.0, win.bounds.size.width - 168.0);
+            CGFloat defY = MAX(90.0, win.bounds.size.height - 191.0);
+            ebtn.frame = CGRectMake(defX, defY, 54, 54);
+            ebtn.layer.cornerRadius = 27;
+            ebtn.layer.borderWidth = 2.0;
+            ebtn.layer.borderColor = [UIColor colorWithRed:0.95 green:0.75 blue:0.20 alpha:0.95].CGColor;
+            ebtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.10 blue:0.05 alpha:0.84];
+            ebtn.titleLabel.font = [UIFont boldSystemFontOfSize:22];
+            [ebtn setTitle:@"😜" forState:UIControlStateNormal];
+            ebtn.layer.zPosition = 99998;
+            ebtn.hidden = YES;
+
+            [ebtn addTarget:self action:@selector(onToggleEmoteMenu) forControlEvents:UIControlEventTouchUpInside];
+            UIPanGestureRecognizer *epan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleEmoteDrag:)];
+            [ebtn addGestureRecognizer:epan];
+            self.emoteButton = ebtn;
+        }
+
+        if (!self.emoteBar) {
+            UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 260, 50)];
+            bar.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.14 alpha:0.94];
+            bar.layer.cornerRadius = 25;
+            bar.layer.borderWidth = 1.5;
+            bar.layer.borderColor = [UIColor colorWithRed:0.95 green:0.75 blue:0.20 alpha:0.90].CGColor;
+            bar.layer.zPosition = 99998;
+            bar.hidden = YES;
+
+            NSArray<NSDictionary *> *emotes = @[
+                @{@"id": @"emoji_default", @"title": @"😜"},
+                @{@"id": @"emoji_scared",  @"title": @"😱"},
+                @{@"id": @"emoji_poop",    @"title": @"💩"},
+                @{@"id": @"emoji_cyber",   @"title": @"🤖"},
+                @{@"id": @"emoji_grinch",  @"title": @"😈"}
+            ];
+            for (NSUInteger i = 0; i < emotes.count; i++) {
+                UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+                b.frame = CGRectMake(10.0 + i * 48.0, 5.0, 40.0, 40.0);
+                b.tag = (NSInteger)i;
+                b.titleLabel.font = [UIFont systemFontOfSize:24];
+                [b setTitle:emotes[i][@"title"] forState:UIControlStateNormal];
+                [b addTarget:self action:@selector(onSelectEmote:) forControlEvents:UIControlEventTouchUpInside];
+                [bar addSubview:b];
+            }
+            self.emoteBar = bar;
+        }
+
         if (self.macroButton.superview != win) {
             [win addSubview:self.macroButton];
+        }
+        if (self.emoteButton.superview != win) {
+            [win addSubview:self.emoteButton];
+        }
+        if (self.emoteBar.superview != win) {
+            [win addSubview:self.emoteBar];
         }
         if (!self.macroButtonUserPositioned) {
             CGFloat defX = MAX(16.0, win.bounds.size.width - 102.0);
             CGFloat defY = MAX(90.0, win.bounds.size.height - 196.0);
             self.macroButton.frame = CGRectMake(defX, defY, 64, 64);
         }
+        if (!self.emoteButtonUserPositioned) {
+            CGFloat defX = MAX(16.0, win.bounds.size.width - 168.0);
+            CGFloat defY = MAX(90.0, win.bounds.size.height - 191.0);
+            self.emoteButton.frame = CGRectMake(defX, defY, 54, 54);
+        }
 
         if (self.floatingButton.superview != win) {
             [win addSubview:self.floatingButton];
         }
+        [win bringSubviewToFront:self.emoteButton];
+        [win bringSubviewToFront:self.emoteBar];
         [win bringSubviewToFront:self.macroButton];
         [win bringSubviewToFront:self.floatingButton];
         if (self.backdropView && self.backdropView.superview == win) {
@@ -775,32 +920,96 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     self.macroButton.transform = CGAffineTransformIdentity;
 }
 
+- (void)handleEmoteDrag:(UIPanGestureRecognizer *)pan {
+    UIWindow *win = self.emoteButton.window;
+    if (!win) return;
+    CGPoint delta = [pan translationInView:win];
+    CGPoint center = CGPointMake(self.emoteButton.center.x + delta.x,
+                                 self.emoteButton.center.y + delta.y);
+    CGRect bounds = win.bounds;
+    center.x = MAX(30, MIN(bounds.size.width - 30, center.x));
+    center.y = MAX(48, MIN(bounds.size.height - 30, center.y));
+    self.emoteButton.center = center;
+    self.emoteButtonUserPositioned = YES;
+    [pan setTranslation:CGPointZero inView:win];
+}
+
+- (void)onToggleEmoteMenu {
+    if (!self.emoteBar || !self.emoteButton) return;
+    self.emoteBar.hidden = !self.emoteBar.hidden;
+    if (!self.emoteBar.hidden && self.emoteButton.window) {
+        CGRect wb = self.emoteButton.window.bounds;
+        CGFloat bw = 260.0;
+        CGFloat bh = 50.0;
+        CGFloat bx = MAX(12.0, MIN(wb.size.width - bw - 12.0, self.emoteButton.center.x - bw * 0.5));
+        CGFloat by = MAX(60.0, self.emoteButton.frame.origin.y - bh - 10.0);
+        self.emoteBar.frame = CGRectMake(bx, by, bw, bh);
+        [self.emoteButton.window bringSubviewToFront:self.emoteBar];
+    }
+}
+
+- (void)onSelectEmote:(UIButton *)sender {
+    static NSArray<NSString *> *emoteIds = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        emoteIds = @[@"emoji_default", @"emoji_scared", @"emoji_poop", @"emoji_cyber", @"emoji_grinch"];
+    });
+    NSInteger idx = sender.tag;
+    if (idx < 0 || idx >= (NSInteger)emoteIds.count) return;
+    NSString *emojiId = emoteIds[(NSUInteger)idx];
+    self.emoteBar.hidden = YES;
+
+    id arena = sActiveArenaView;
+    if (!arena) return;
+    uint32_t ownerId = 0;
+    Ivar ownIvar = class_getInstanceVariable([arena class], "_myCellOwnerId");
+    if (ownIvar) {
+        ownerId = *((uint32_t *)((uint8_t *)(__bridge void *)arena + ivar_getOffset(ownIvar)));
+    }
+    SEL qSel = NSSelectorFromString(@"queueOwnerIdDisplayingEmoji:emojiId:");
+    if ([arena respondsToSelector:qSel]) {
+        std::string cppId(emojiId.UTF8String);
+        ((void (*)(id, SEL, unsigned int, const void *))objc_msgSend)(arena, qSel, ownerId, &cppId);
+    }
+}
+
 - (void)updateMacroButtonVisibility {
     if (!self.macroButton) return;
-    BOOL shouldShow = NO;
-    if (AgarParityConfig.shared.macroEnabled && (!self.backdropView || self.backdropView.hidden)) {
+    BOOL inArena = NO;
+    BOOL panelClosed = (!self.backdropView || self.backdropView.hidden);
+    if (panelClosed) {
         id sm = [self currentGameStateMachine];
         SEL topSel = NSSelectorFromString(@"currentStateInstance");
         if (sm && [sm respondsToSelector:topSel]) {
             id inst = ((id (*)(id, SEL))objc_msgSend)(sm, topSel);
-            if (inst) {
-                NSString *clsName = NSStringFromClass([inst class]);
-                if ([clsName containsString:@"ArenaState"]) {
-                    shouldShow = YES;
-                }
+            if (inst && [NSStringFromClass([inst class]) containsString:@"ArenaState"]) {
+                inArena = YES;
             }
         }
     }
-    if (!shouldShow && self.macroFireTimer) {
+    BOOL showMacro = (inArena && AgarParityConfig.shared.macroEnabled);
+    BOOL showEmote = (inArena && AgarParityConfig.shared.unlockAllEmojis);
+    if (!showMacro && self.macroFireTimer) {
         [self onMacroButtonUp];
     }
-    self.macroButton.hidden = !shouldShow;
-    if (shouldShow && !self.macroButtonUserPositioned && self.macroButton.window) {
+    self.macroButton.hidden = !showMacro;
+    if (self.emoteButton) self.emoteButton.hidden = !showEmote;
+    if (!showEmote && self.emoteBar) self.emoteBar.hidden = YES;
+
+    if (showMacro && !self.macroButtonUserPositioned && self.macroButton.window) {
         CGRect b = self.macroButton.window.bounds;
         CGFloat defX = MAX(16.0, b.size.width - 102.0);
         CGFloat defY = MAX(90.0, b.size.height - 196.0);
         if (fabs(self.macroButton.frame.origin.x - defX) > 2.0 || fabs(self.macroButton.frame.origin.y - defY) > 2.0) {
             self.macroButton.frame = CGRectMake(defX, defY, 64, 64);
+        }
+    }
+    if (showEmote && !self.emoteButtonUserPositioned && self.emoteButton.window) {
+        CGRect b = self.emoteButton.window.bounds;
+        CGFloat defX = MAX(16.0, b.size.width - 168.0);
+        CGFloat defY = MAX(90.0, b.size.height - 191.0);
+        if (fabs(self.emoteButton.frame.origin.x - defX) > 2.0 || fabs(self.emoteButton.frame.origin.y - defY) > 2.0) {
+            self.emoteButton.frame = CGRectMake(defX, defY, 54, 54);
         }
     }
 }
@@ -1466,6 +1675,14 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                      @selector(JSONObjectWithData:options:error:),
                      (IMP)HookedJSONObjectWithData,
                      &sOrigJSONObjectWithData);
+    AgarSwizzleInstance([NSBundle class],
+                        @selector(pathForResource:ofType:),
+                        (IMP)HookedBundlePathForResource,
+                        &sOrigBundlePathForRes);
+    AgarSwizzleInstance([NSBundle class],
+                        @selector(pathForResource:ofType:inDirectory:),
+                        (IMP)HookedBundlePathForResourceInDir,
+                        &sOrigBundlePathForResDir);
 
     // 1b. Custom offline bot names
     Class cellViewCls = NSClassFromString(@"SoftBodyCellView");

@@ -100,20 +100,44 @@ def inject_load_dylib(binary_path: Path, dylib_install_name: str = "@rpath/libAg
 
 
 def patch_offline_binary_guards(binary_path: Path) -> None:
-    """Patch sub_1001A0F54 (44B) -> mov w0, #0; ret so skipped login never dereferences NULL newsfeed state."""
+    """Patch sub_1001A0F54 -> mov w0, #0; ret and bypass GameConfiguration/ValueMap decrypt @ 0x1c42e4."""
     data = bytearray(binary_path.read_bytes())
+
     off = 0x1A0F54
     expected_prologue = struct.pack("<II", 0xA9BE4FF4, 0xA9017BFD)
     patched_stub = struct.pack("<II", 0x52800000, 0xD65F03C0)
     current = bytes(data[off : off + 8])
     if current == patched_stub:
         print("[patch] sub_1001A0F54 already patched")
-        return
-    if current != expected_prologue:
+    elif current == expected_prologue:
+        data[off : off + 8] = patched_stub
+        print("[patch] Patched sub_1001A0F54 (0x1a0f54) -> mov w0, #0; ret")
+    else:
         raise RuntimeError(f"Unexpected bytes at 0x{off:x}: {current.hex()}")
-    data[off : off + 8] = patched_stub
+
+    dec_off = 0x1C42E4
+    expected_dec = struct.pack("<I", 0x910143E0)  # add x0, sp, #0x50
+    bypass_dec = struct.pack("<I", 0x1400000F)    # b #0x1001c4320
+    cur_dec = bytes(data[dec_off : dec_off + 4])
+    if cur_dec == bypass_dec:
+        print("[patch] 0x1c42e4 decrypt bypass already patched")
+    elif cur_dec == expected_dec:
+        data[dec_off : dec_off + 4] = bypass_dec
+        print("[patch] Patched 0x1c42e4 -> b #0x1001c4320 (plain plist loader)")
+    else:
+        raise RuntimeError(f"Unexpected bytes at 0x{dec_off:x}: {cur_dec.hex()}")
+
     binary_path.write_bytes(data)
-    print("[patch] Patched sub_1001A0F54 (0x1a0f54) -> mov w0, #0; ret")
+
+
+def _sanitize_for_plist(obj):
+    if obj is None:
+        return ""
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_for_plist(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_for_plist(v) for v in obj]
+    return obj
 
 
 def _patch_ftue_entries(entries: list) -> None:
@@ -206,23 +230,21 @@ def patch_offline_configs(app_dir: Path) -> None:
     if game_cfg.exists():
         data = json.loads(game_cfg.read_text(encoding="utf-8"))
         gc = data.get("gameConfig", {})
-        changed = False
         off = gc.get("Offline Mode - Settings")
         if isinstance(off, list):
             _patch_off_settings_list(off)
-            changed = True
         for bkey in ("Offline Mode - Bots", "Off. Solo Levelling - Bots", "Off. Solo Lev. Easy - Bots"):
             bl = gc.get(bkey)
             if isinstance(bl, list):
                 _patch_off_bots_list(bl)
-                changed = True
         ftue = gc.get("Default Settings - FTUE")
         if isinstance(ftue, list):
             _patch_ftue_entries(ftue)
-            changed = True
-        if changed:
-            game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-            print("[config] Patched GameConfiguration.json Offline Mode & FTUE Settings")
+        game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        gc_plist = app_dir / "GameConfiguration.plist"
+        with gc_plist.open("wb") as f:
+            plistlib.dump(_sanitize_for_plist(data), f, fmt=plistlib.FMT_BINARY)
+        print("[config] Patched GameConfiguration.json & wrote plain binary GameConfiguration.plist")
 
     val_map_path = app_dir / "ValueMap.json"
     if val_map_path.exists():
@@ -234,20 +256,30 @@ def patch_offline_configs(app_dir: Path) -> None:
                 if ck in vm:
                     vm[ck] = 1
             val_map_path.write_text(json.dumps(vm_root, separators=(",", ":")), encoding="utf-8")
-            print("[config] Patched ValueMap.json rapid fire (k10_12_1=YES, shootCooldown=1)")
+            val_plist_path = app_dir / "ValueMap.plist"
+            with val_plist_path.open("wb") as f:
+                plistlib.dump(_sanitize_for_plist(vm_root), f, fmt=plistlib.FMT_BINARY)
+            print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, shootCooldown=1)")
 
-    val_plist_path = app_dir / "ValueMap.plist"
-    if val_plist_path.exists():
-        try:
-            with val_plist_path.open("rb") as f:
-                vm_plist = plistlib.load(f)
-            if isinstance(vm_plist, dict) and isinstance(vm_plist.get("valueMap"), dict):
-                vm_plist["valueMap"]["k10_12_1"] = "YES"
-                with val_plist_path.open("wb") as f:
-                    plistlib.dump(vm_plist, f)
-                print("[config] Patched ValueMap.plist rapid fire (k10_12_1 = YES)")
-        except Exception:
-            pass
+
+def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
+    eq_plist = app_dir / "Slice_Gameplay - Equippable Skins.plist"
+    if not eq_plist.exists() or not skins_dir.is_dir():
+        return
+    with eq_plist.open("rb") as f:
+        entries = plistlib.load(f)
+    copied = 0
+    for e in entries:
+        gid = e.get("gameplayId", {}).get("_value")
+        img = e.get("image", {}).get("_value")
+        if gid is None or not img:
+            continue
+        src = skins_dir / f"skin_{gid}.png"
+        dst = app_dir / img
+        if src.is_file() and not dst.exists():
+            shutil.copy2(src, dst)
+            copied += 1
+    print(f"[skins] Bundled {copied} classic skin PNGs into {app_dir.name}")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
@@ -280,6 +312,7 @@ def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
         inject_load_dylib(exe_path)
         patch_offline_binary_guards(exe_path)
         patch_offline_configs(staged_app)
+        bundle_local_skins(staged_app, Path(__file__).resolve().parent.parent / "Resources" / "AgarAssets" / "Skins")
 
         out_ipa.parent.mkdir(parents=True, exist_ok=True)
         tmp_ipa = out_ipa.with_suffix(".ipa.tmp")
