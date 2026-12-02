@@ -70,6 +70,12 @@ static BOOL ShouldBlockRequest(NSURLRequest *request) {
     for (NSString *tok in adAndAnalyticsTokens) {
         if ([lh containsString:tok]) return YES;
     }
+    if ([lh isEqualToString:@"configs.agario.miniclippt.com"] ||
+        [lh isEqualToString:@"sereng-prod-bacon-cdn.agario.miniclippt.com"] ||
+        [lh hasSuffix:@".cloudfront.net"] ||
+        [lh containsString:@"bacon-cdn"]) {
+        return NO;
+    }
     for (NSString *ext in assetAllowExts) {
         if ([path hasSuffix:ext]) return NO;
     }
@@ -166,6 +172,59 @@ static void AgarDismissLoadingIfPresent(id sm) {
     }
 }
 
+static IMP gOrigOfflineOnGameOver = NULL;
+
+static void AgarSetIntIvarIfBelow(id obj, const char *name, int minVal) {
+    if (!obj || !name) return;
+    Ivar ivar = class_getInstanceVariable([obj class], name);
+    if (!ivar) return;
+    int *ptr = (int *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(ivar));
+    if (*ptr < minVal) *ptr = minVal;
+}
+
+static void AgarSetBoolIvar(id obj, const char *name, BOOL val) {
+    if (!obj || !name) return;
+    Ivar ivar = class_getInstanceVariable([obj class], name);
+    if (!ivar) return;
+    *((BOOL *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(ivar))) = val;
+}
+
+static void AgarSyncUserInfoIvars(id userInfo) {
+    if (!userInfo) return;
+    int targetLevel = (int)MAX(10, [AgarParityConfig shared].playerLevel);
+    AgarSetIntIvarIfBelow(userInfo, "_level", targetLevel);
+    AgarSetIntIvarIfBelow(userInfo, "_gameJoinedLevel", targetLevel);
+    AgarSetIntIvarIfBelow(userInfo, "_xp_in_level", 250000);
+    AgarSetBoolIvar(userInfo, "_isNewUser", NO);
+    AgarSetBoolIvar(userInfo, "_paying_user", YES);
+}
+
+static void AgarReloadGameplaySettings(void) {
+    Class gpCls = NSClassFromString(@"GameplaySettings");
+    SEL sharedSel = NSSelectorFromString(@"sharedGameplaySettings");
+    SEL reloadSel = NSSelectorFromString(@"reload");
+    if (gpCls && [gpCls respondsToSelector:sharedSel]) {
+        id gp = ((id (*)(Class, SEL))objc_msgSend)(gpCls, sharedSel);
+        if (gp && [gp respondsToSelector:reloadSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(gp, reloadSel);
+        }
+    }
+}
+
+static void AgarSyncUserInfoFromApp(void) {
+    id app = GetSharedApplication();
+    if (!app) return;
+    SEL udSel = NSSelectorFromString(@"userData");
+    SEL infoSel = NSSelectorFromString(@"info");
+    if ([app respondsToSelector:udSel]) {
+        id ud = ((id (*)(id, SEL))objc_msgSend)(app, udSel);
+        if (ud && [ud respondsToSelector:infoSel]) {
+            id info = ((id (*)(id, SEL))objc_msgSend)(ud, infoSel);
+            AgarSyncUserInfoIvars(info);
+        }
+    }
+}
+
 extern "C" void AgarEnsurePostLoginServices(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -191,7 +250,10 @@ extern "C" void AgarEnsurePostLoginServices(void) {
                 if ([us respondsToSelector:setMassSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setMassSel, YES);
             }
         }
+        AgarSyncUserInfoFromApp();
+        AgarReloadGameplaySettings();
     });
+    AgarSyncUserInfoFromApp();
 }
 
 static id AgarSafeObjectIvar(id obj, const char *name) {
@@ -215,34 +277,37 @@ static void AgarForceNodeVisible(id node) {
 
 extern "C" void AgarKickMenuMainVisibleObj(id mm) {
     if (!mm) return;
-    Ivar enIvar = class_getInstanceVariable([mm class], "_enablePlayButtons");
-    if (enIvar) {
-        *((BOOL *)((uint8_t *)(__bridge void *)mm + ivar_getOffset(enIvar))) = YES;
-    }
+    AgarSetBoolIvar(mm, "_enablePlayButtons", YES);
 
     id view = AgarSafeObjectIvar(mm, "_menuMainView");
+    BOOL wasHidden = NO;
     if (view) {
+        SEL isVisSel = NSSelectorFromString(@"visible");
+        if ([view respondsToSelector:isVisSel]) {
+            wasHidden = !((BOOL (*)(id, SEL))objc_msgSend)(view, isVisSel);
+        }
         AgarForceNodeVisible(view);
         AgarForceNodeVisible(AgarSafeObjectIvar(view, "_menuMain"));
         AgarForceNodeVisible(AgarSafeObjectIvar(view, "_inputBox"));
         AgarForceNodeVisible(AgarSafeObjectIvar(view, "_staticPlayButtonsContainer"));
         AgarForceNodeVisible(AgarSafeObjectIvar(view, "_playButtonsScrollNode"));
-
-        SEL uoSel = NSSelectorFromString(@"userObject");
-        if ([view respondsToSelector:uoSel]) {
-            id animMgr = ((id (*)(id, SEL))objc_msgSend)(view, uoSel);
-            SEL runSeqSel = NSSelectorFromString(@"runAnimationsForSequenceNamed:");
-            if (animMgr && [animMgr respondsToSelector:runSeqSel]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(animMgr, runSeqSel, @"enter");
+        if (wasHidden) {
+            SEL viewEnterSel = NSSelectorFromString(@"enterAnimation");
+            if ([view respondsToSelector:viewEnterSel]) {
+                ((double (*)(id, SEL))objc_msgSend)(view, viewEnterSel);
             }
         }
     }
 
-    SEL enterAnimSel = NSSelectorFromString(@"enterAnimation");
-    SEL enableInputSel = NSSelectorFromString(@"enableInput");
-    if ([mm respondsToSelector:enterAnimSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(mm, enterAnimSel);
+    SEL updProfileSel = NSSelectorFromString(@"updateProfileInfo");
+    if ([mm respondsToSelector:updProfileSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(mm, updProfileSel);
     }
+    SEL updBoostSel = NSSelectorFromString(@"updateBoostButtons");
+    if ([mm respondsToSelector:updBoostSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(mm, updBoostSel);
+    }
+    SEL enableInputSel = NSSelectorFromString(@"enableInput");
     if ([mm respondsToSelector:enableInputSel]) {
         ((void (*)(id, SEL))objc_msgSend)(mm, enableInputSel);
     }
@@ -258,19 +323,10 @@ static void AgarForceShowMainMenu(void) {
     if (!sm) return;
     AgarDismissLoadingIfPresent(sm);
     ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, NSSelectorFromString(@"goToApplicationState:"), 1);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        id curSm = GetStateMachine();
-        if (!curSm) return;
-        AgarDismissLoadingIfPresent(curSm);
-        SEL instSel = NSSelectorFromString(@"instanceOfState:");
-        if ([curSm respondsToSelector:instSel]) {
-            id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
-            AgarKickMenuMainVisibleObj(mm);
-        }
-    });
 }
 
 static double Agar_menuMainEnter(id self, SEL _cmd, unsigned long long prevState, BOOL fromStack) {
+    AgarEnsurePostLoginServices();
     double r = gOrigMenuMainEnter
         ? ((double (*)(id, SEL, unsigned long long, BOOL))gOrigMenuMainEnter)(self, _cmd, prevState, fromStack)
         : 0.0;
@@ -283,13 +339,17 @@ static double Agar_menuMainEnter(id self, SEL _cmd, unsigned long long prevState
 }
 
 static void Agar_goToApplicationState(id self, SEL _cmd, unsigned int stateId) {
-    // Redirect MenuLogin (4) -> MenuMain (1)
-    if (stateId == 4) stateId = 1;
+    // Redirect MenuLogin (4) and ad-revive ContinueGame (116) -> MenuMain (1) offline
+    if (stateId == 4 || (stateId == 116 && [AgarParityConfig shared].blockRealServers)) {
+        stateId = 1;
+    }
     if (gOrigGoToState) ((void (*)(id, SEL, unsigned int))gOrigGoToState)(self, _cmd, stateId);
 }
 
 static void Agar_goToApplicationStateCond(id self, SEL _cmd, unsigned int stateId, id block) {
-    if (stateId == 4) stateId = 1;
+    if (stateId == 4 || (stateId == 116 && [AgarParityConfig shared].blockRealServers)) {
+        stateId = 1;
+    }
     if (gOrigGoToStateCond) ((void (*)(id, SEL, unsigned int, id))gOrigGoToStateCond)(self, _cmd, stateId, block);
 }
 
@@ -309,6 +369,7 @@ static void Agar_showMenuAutoLogin(id self, SEL _cmd, BOOL autoLogin) {
 }
 
 static void Agar_playAppropriateClassicGameMode(id self, SEL _cmd) {
+    AgarEnsurePostLoginServices();
     AgarParityConfig *cfg = [AgarParityConfig shared];
     if (cfg.customServerEnabled) {
         [[AgarMacroServerClient shared] connectToHost:cfg.customServerHost
@@ -317,6 +378,7 @@ static void Agar_playAppropriateClassicGameMode(id self, SEL _cmd) {
                                                  skin:@""];
     }
     if (cfg.blockRealServers) {
+        AgarReloadGameplaySettings();
         SEL offlineSel = NSSelectorFromString(@"playOfflineClassicGame");
         if ([self respondsToSelector:offlineSel]) {
             ((void (*)(id, SEL))objc_msgSend)(self, offlineSel);
@@ -340,12 +402,34 @@ static void Agar_offlineHandleParams(id self, SEL _cmd, id dict) {
     if (gOrigOfflineHandleParams) ((void (*)(id, SEL, id))gOrigOfflineHandleParams)(self, _cmd, dict);
 }
 
+static void Agar_offlineOnGameOver(id self, SEL _cmd, const void *gameOverData) {
+    if (gOrigOfflineOnGameOver) {
+        ((void (*)(id, SEL, const void *))gOrigOfflineOnGameOver)(self, _cmd, gameOverData);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id sm = GetStateMachine();
+        if (!sm) return;
+        SEL curSel = NSSelectorFromString(@"currentState");
+        if ([sm respondsToSelector:curSel]) {
+            unsigned int curState = ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel);
+            if (curState == 129 || curState == 116) {
+                AgarDismissLoadingIfPresent(sm);
+                SEL goSel = NSSelectorFromString(@"goToApplicationState:");
+                if ([sm respondsToSelector:goSel]) {
+                    ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 1);
+                }
+            }
+        }
+    });
+}
+
 // MARK: - MenuMain mode unlocks & ad polling disable
 
 static void Agar_noopVoid(id self, SEL _cmd) { (void)self; (void)_cmd; }
 static void Agar_noopArg1(id self, SEL _cmd, unsigned long long arg) { (void)self; (void)_cmd; (void)arg; }
 static BOOL Agar_alwaysYES(id self, SEL _cmd) { (void)self; (void)_cmd; return YES; }
 static BOOL Agar_alwaysNO(id self, SEL _cmd) { (void)self; (void)_cmd; return NO; }
+static BOOL Agar_alwaysNOArg1(id self, SEL _cmd, const void *arg) { (void)self; (void)_cmd; (void)arg; return NO; }
 
 static void Agar_playButtonCallback(id self, SEL _cmd) {
     (void)self; (void)_cmd;
@@ -361,17 +445,27 @@ static void Agar_playButtonCallback(id self, SEL _cmd) {
 // MARK: - UserInfo Level / FTUE / Boosts & UserSettings offline hooks
 
 static IMP gOrigUserInfoLevel = NULL;
+static IMP gOrigUserInfoXpInLevel = NULL;
 static IMP gOrigUserInfoJoinedLevel = NULL;
 static IMP gOrigUserInfoHasActiveBoost = NULL;
+static IMP gOrigUserInfoBoostMultiplier = NULL;
 static IMP gOrigUserSettingsShowEmoji = NULL;
 
 static int Agar_userInfoLevel(id self, SEL _cmd) {
+    AgarSyncUserInfoIvars(self);
     int orig = gOrigUserInfoLevel ? ((int (*)(id, SEL))gOrigUserInfoLevel)(self, _cmd) : 1;
     int target = (int)MAX(10, [AgarParityConfig shared].playerLevel);
     return MAX(orig, target);
 }
 
+static int Agar_userInfoXpInLevel(id self, SEL _cmd) {
+    AgarSyncUserInfoIvars(self);
+    int orig = gOrigUserInfoXpInLevel ? ((int (*)(id, SEL))gOrigUserInfoXpInLevel)(self, _cmd) : 0;
+    return MAX(orig, 250000);
+}
+
 static int Agar_userInfoJoinedLevel(id self, SEL _cmd) {
+    AgarSyncUserInfoIvars(self);
     int orig = gOrigUserInfoJoinedLevel ? ((int (*)(id, SEL))gOrigUserInfoJoinedLevel)(self, _cmd) : 1;
     int target = (int)MAX(10, [AgarParityConfig shared].playerLevel);
     return MAX(orig, target);
@@ -382,6 +476,14 @@ static BOOL Agar_userInfoHasActiveBoost(id self, SEL _cmd, int boostType) {
     if (boostType == 1 && cfg.xpBoostActive) return YES;
     if (boostType == 2 && cfg.massBoostActive) return YES;
     return gOrigUserInfoHasActiveBoost ? ((BOOL (*)(id, SEL, int))gOrigUserInfoHasActiveBoost)(self, _cmd, boostType) : NO;
+}
+
+static int Agar_userInfoBoostMultiplier(id self, SEL _cmd, int boostType) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if ((boostType == 1 && cfg.xpBoostActive) || (boostType == 2 && cfg.massBoostActive)) {
+        return 3;
+    }
+    return gOrigUserInfoBoostMultiplier ? ((int (*)(id, SEL, int))gOrigUserInfoBoostMultiplier)(self, _cmd, boostType) : 1;
 }
 
 static BOOL Agar_userSettingsShowEmoji(id self, SEL _cmd) {
@@ -402,6 +504,7 @@ static void Agar_menuMassButtonCallback(id self, SEL _cmd) {
     AgarParityConfig *cfg = [AgarParityConfig shared];
     cfg.massBoostActive = !cfg.massBoostActive;
     [cfg save];
+    AgarReloadGameplaySettings();
     SEL updSel = NSSelectorFromString(@"updateBoostButtons");
     if (self && [self respondsToSelector:updSel]) ((void (*)(id, SEL))objc_msgSend)(self, updSel);
 }
@@ -413,6 +516,56 @@ static void Agar_menuXpButtonCallback(id self, SEL _cmd) {
     [cfg save];
     SEL updSel = NSSelectorFromString(@"updateBoostButtons");
     if (self && [self respondsToSelector:updSel]) ((void (*)(id, SEL))objc_msgSend)(self, updSel);
+}
+
+static IMP gOrigPartyCreate = NULL;
+static IMP gOrigPartyJoin = NULL;
+
+static void AgarEnsurePartyCodeAndConnect(BOOL forceNew) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (forceNew || cfg.partyCode.length == 0) {
+        static NSString * const alphabet = @"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        NSMutableString *code = [NSMutableString stringWithCapacity:6];
+        for (int i = 0; i < 6; i++) {
+            [code appendFormat:@"%C", [alphabet characterAtIndex:arc4random_uniform((uint32_t)alphabet.length)]];
+        }
+        cfg.partyCode = code;
+        [cfg save];
+    }
+    if (cfg.customServerEnabled) {
+        [[AgarMacroServerClient shared] connectToHost:cfg.customServerHost
+                                                 port:(uint16_t)cfg.customServerPort
+                                             nickname:cfg.playerNickname
+                                                 skin:@""];
+    }
+}
+
+static void Agar_partyModeCreate(id self, SEL _cmd) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers) {
+        AgarEnsurePartyCodeAndConnect(YES);
+        id sm = GetStateMachine();
+        SEL playSel = NSSelectorFromString(@"playAppropriateClassicGameMode");
+        if (sm && [sm respondsToSelector:playSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
+            return;
+        }
+    }
+    if (gOrigPartyCreate) ((void (*)(id, SEL))gOrigPartyCreate)(self, _cmd);
+}
+
+static void Agar_partyModeJoin(id self, SEL _cmd) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers) {
+        AgarEnsurePartyCodeAndConnect(NO);
+        id sm = GetStateMachine();
+        SEL playSel = NSSelectorFromString(@"playAppropriateClassicGameMode");
+        if (sm && [sm respondsToSelector:playSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
+            return;
+        }
+    }
+    if (gOrigPartyJoin) ((void (*)(id, SEL))gOrigPartyJoin)(self, _cmd);
 }
 
 // MARK: - UserWallet free coins, DNA, skins, potions, boosts & emojis
@@ -524,9 +677,13 @@ void AgarInstallOfflineAndUnlockHooks(void) {
     Class userInfoCls = NSClassFromString(@"UserInfo");
     if (userInfoCls) {
         AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"level"), (IMP)Agar_userInfoLevel, &gOrigUserInfoLevel);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"xpInLevel"), (IMP)Agar_userInfoXpInLevel, &gOrigUserInfoXpInLevel);
         AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"gameJoinedLevel"), (IMP)Agar_userInfoJoinedLevel, &gOrigUserInfoJoinedLevel);
         AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"isPayingUser"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"isVIP"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"isNewUser"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"hasActiveBoostWithType:"), (IMP)Agar_userInfoHasActiveBoost, &gOrigUserInfoHasActiveBoost);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"boostMultiplierWithType:"), (IMP)Agar_userInfoBoostMultiplier, &gOrigUserInfoBoostMultiplier);
     }
 
     Class userSettingsCls = NSClassFromString(@"UserSettings");
@@ -536,14 +693,26 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showEmojiWidget"), (IMP)Agar_userSettingsShowEmoji, &gOrigUserSettingsShowEmoji);
     }
 
-    Class menuMainViewCls = NSClassFromString(@"MenuMainView");
-    if (menuMainViewCls) {
-        AgarSwizzleInstance(menuMainViewCls, NSSelectorFromString(@"skipEnterAnimation"), (IMP)Agar_alwaysNO, NULL);
-    }
-
     Class offlineStateCls = NSClassFromString(@"OfflineModeArenaState");
     if (offlineStateCls) {
         AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"handleParameters:"), (IMP)Agar_offlineHandleParams, &gOrigOfflineHandleParams);
+        AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"maybeSetupSoloLevelling"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"shouldShowBattleResultsPopup:"), (IMP)Agar_alwaysNOArg1, NULL);
+        AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"canMarkToShowAd"), (IMP)Agar_alwaysNO, NULL);
+        AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"maybeMarkToShowAd"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"onGameOver:"), (IMP)Agar_offlineOnGameOver, &gOrigOfflineOnGameOver);
+    }
+
+    Class menuShopCls = NSClassFromString(@"MenuShop");
+    if (menuShopCls) {
+        AgarSwizzleInstance(menuShopCls, NSSelectorFromString(@"massButtonCallback"), (IMP)Agar_menuMassButtonCallback, NULL);
+        AgarSwizzleInstance(menuShopCls, NSSelectorFromString(@"xpButtonCallback"), (IMP)Agar_menuXpButtonCallback, NULL);
+    }
+
+    Class menuPartyCls = NSClassFromString(@"MenuPartyMode");
+    if (menuPartyCls) {
+        AgarSwizzleInstance(menuPartyCls, NSSelectorFromString(@"partyMode"), (IMP)Agar_partyModeCreate, &gOrigPartyCreate);
+        AgarSwizzleInstance(menuPartyCls, NSSelectorFromString(@"joinParty"), (IMP)Agar_partyModeJoin, &gOrigPartyJoin);
     }
 
     Class emojiCls = NSClassFromString(@"EmojiWidget");

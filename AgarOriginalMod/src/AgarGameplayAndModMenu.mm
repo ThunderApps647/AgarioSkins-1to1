@@ -69,12 +69,16 @@ static void PatchOfflineBotsArrayInPlace(NSMutableArray *arr, AgarParityConfig *
 
 static void PatchValueMapDictInPlace(NSMutableDictionary *valueMap, AgarParityConfig *cfg) {
     double startRad = cfg.playerStartRadius;
+    if (cfg.massBoostActive) {
+        startRad *= sqrt(3.0);
+    }
     NSArray<NSString *> *keys = @[@"k13_0_1", @"k13_0_2", @"k13_0_3", @"k13_0_4", @"k13_0_12"];
     for (NSString *k in keys) {
         if (valueMap[k] != nil) {
             valueMap[k] = @(startRad);
         }
     }
+    valueMap[@"k10_12_1"] = @"YES";
 }
 
 static id DeepMutableCopyIfNeeded(id obj) {
@@ -217,6 +221,20 @@ static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopp
     }
 }
 
+static void AgarClearShootCooldowns(id controlsWidget) {
+    if (!controlsWidget) return;
+    Class cls = [controlsWidget class];
+    Ivar fIvar = class_getInstanceVariable(cls, "_cooldownForShootButton");
+    if (fIvar) {
+        *((float *)((uint8_t *)(__bridge void *)controlsWidget + ivar_getOffset(fIvar))) = 0.0f;
+    }
+    Ivar cdIvar = class_getInstanceVariable(cls, "_shootCooldown");
+    if (cdIvar) {
+        // Cooldown struct starts with uint8_t _value at +0
+        *((uint8_t *)((uint8_t *)(__bridge void *)controlsWidget + ivar_getOffset(cdIvar))) = 0;
+    }
+}
+
 static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
     AgarParityConfig *cfg = AgarParityConfig.shared;
     if (!cfg.macroEnabled || !sOrigControlsShootMass) {
@@ -229,6 +247,7 @@ static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
     if (now - sLastMacroFire < intervalSec) return;
     sLastMacroFire = now;
 
+    AgarClearShootCooldowns(self);
     ((void (*)(id, SEL))sOrigControlsShootMass)(self, NSSelectorFromString(@"shootMass"));
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
@@ -238,11 +257,12 @@ static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
 
 static void HookedControlsShootMass(id self, SEL _cmd) {
     static BOOL sInBurst = NO;
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    if (cfg.macroEnabled) AgarClearShootCooldowns(self);
     ((void (*)(id, SEL))sOrigControlsShootMass)(self, _cmd);
 
     if (sInBurst) return;
 
-    AgarParityConfig *cfg = AgarParityConfig.shared;
     NSInteger burst = cfg.macroEnabled ? MAX(1, MIN(cfg.macroBurstCount, 20)) : 1;
 
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
@@ -260,6 +280,7 @@ static void HookedControlsShootMass(id self, SEL _cmd) {
             id strongSelf = weakSelf;
             if (!strongSelf) return;
             sInBurst = YES;
+            AgarClearShootCooldowns(strongSelf);
             ((void (*)(id, SEL))sOrigControlsShootMass)(strongSelf, _cmd);
             sInBurst = NO;
         });
@@ -826,11 +847,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onToggleSkins:(UISwitch *)sw { AgarParityConfig.shared.unlockAllSkins = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleEmojis:(UISwitch *)sw { AgarParityConfig.shared.unlockAllEmojis = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleBlockServers:(UISwitch *)sw { AgarParityConfig.shared.blockRealServers = sw.isOn; [AgarParityConfig.shared save]; }
-- (void)onToggleMassBoost:(UISwitch *)sw { AgarParityConfig.shared.massBoostActive = sw.isOn; [AgarParityConfig.shared save]; }
-- (void)onToggleXpBoost:(UISwitch *)sw { AgarParityConfig.shared.xpBoostActive = sw.isOn; [AgarParityConfig.shared save]; }
-
-- (void)onApplyConfig {
-    [AgarParityConfig.shared save];
+- (void)reloadGameplaySettingsNow {
     Class gpCls = NSClassFromString(@"GameplaySettings");
     SEL sharedSel = NSSelectorFromString(@"sharedGameplaySettings");
     SEL reloadSel = NSSelectorFromString(@"reload");
@@ -840,6 +857,14 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
             ((void (*)(id, SEL))objc_msgSend)(gp, reloadSel);
         }
     }
+}
+
+- (void)onToggleMassBoost:(UISwitch *)sw { AgarParityConfig.shared.massBoostActive = sw.isOn; [AgarParityConfig.shared save]; [self reloadGameplaySettingsNow]; }
+- (void)onToggleXpBoost:(UISwitch *)sw { AgarParityConfig.shared.xpBoostActive = sw.isOn; [AgarParityConfig.shared save]; }
+
+- (void)onApplyConfig {
+    [AgarParityConfig.shared save];
+    [self reloadGameplaySettingsNow];
     self.serverStatusLabel.text = @"Offline config saved & reloaded (restart match to apply).";
 }
 
@@ -949,6 +974,8 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onQuickPlayOffline {
     [self closePanel];
     AgarEnsurePostLoginServices();
+    [AgarParityConfig.shared save];
+    [self reloadGameplaySettingsNow];
     AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
     id sm = [self currentGameStateMachine];
     if (!sm) return;

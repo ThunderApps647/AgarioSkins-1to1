@@ -197,6 +197,25 @@ def patch_offline_configs(app_dir: Path) -> None:
             game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
             print("[config] Patched GameConfiguration.json Offline Mode & FTUE Settings")
 
+    val_map_path = app_dir / "ValueMap.json"
+    if val_map_path.exists():
+        vm_root = json.loads(val_map_path.read_text(encoding="utf-8"))
+        vm = vm_root.get("valueMap")
+        if isinstance(vm, dict):
+            vm["k10_12_1"] = "YES"
+            val_map_path.write_text(json.dumps(vm_root, separators=(",", ":")), encoding="utf-8")
+            print("[config] Patched ValueMap.json rapid fire (k10_12_1 = YES)")
+
+    val_plist_path = app_dir / "ValueMap.plist"
+    if val_plist_path.exists():
+        with val_plist_path.open("rb") as f:
+            vm_plist = plistlib.load(f)
+        if isinstance(vm_plist, dict) and isinstance(vm_plist.get("valueMap"), dict):
+            vm_plist["valueMap"]["k10_12_1"] = "YES"
+            with val_plist_path.open("wb") as f:
+                plistlib.dump(vm_plist, f)
+            print("[config] Patched ValueMap.plist rapid fire (k10_12_1 = YES)")
+
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
     if not source_app.is_dir():
