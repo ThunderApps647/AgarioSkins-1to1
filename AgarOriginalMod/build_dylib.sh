@@ -30,6 +30,8 @@ xcrun --sdk iphoneos clang++ \
   -o "$OUT_DYLIB"
 
 echo "=== Built $OUT_DYLIB ==="
+codesign --force --sign - "$OUT_DYLIB"
+codesign -dvv "$OUT_DYLIB" 2>&1
 file "$OUT_DYLIB"
 otool -L "$OUT_DYLIB"
 nm -u "$OUT_DYLIB" | head -n 40

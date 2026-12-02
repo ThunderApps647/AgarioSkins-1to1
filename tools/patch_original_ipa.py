@@ -35,8 +35,10 @@ def inject_load_dylib(binary_path: Path, dylib_install_name: str = "@rpath/libAg
     header_size = 32
     cursor = header_size
     min_section_fileoff = len(data)
+    code_sig_offset = None
+    code_sig_bytes = b""
 
-    for _ in range(ncmds):
+    for idx in range(ncmds):
         cmd, cmdsize = struct.unpack_from("<II", data, cursor)
         if cmdsize < 8:
             raise RuntimeError(f"Invalid Mach-O load command size {cmdsize} at {cursor}")
@@ -47,6 +49,11 @@ def inject_load_dylib(binary_path: Path, dylib_install_name: str = "@rpath/libAg
             if raw_name.decode("utf-8", errors="replace") == dylib_install_name:
                 print(f"[macho] {dylib_install_name} already present; skipping injection.")
                 return
+
+        if cmd == 0x1D:  # LC_CODE_SIGNATURE (must stay final load command if present)
+            if idx == ncmds - 1:
+                code_sig_offset = cursor
+                code_sig_bytes = bytes(data[cursor : cursor + cmdsize])
 
         if cmd == 0x19:  # LC_SEGMENT_64
             segname = data[cursor + 8 : cursor + 24].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
@@ -80,11 +87,16 @@ def inject_load_dylib(binary_path: Path, dylib_install_name: str = "@rpath/libAg
     lc_bytes = struct.pack("<IIIIII", LC_LOAD_DYLIB, cmdsize, 24, 2, 0x00010000, 0x00010000) + name_bytes
     lc_bytes = lc_bytes.ljust(cmdsize, b"\x00")
 
-    data[cmd_end : cmd_end + cmdsize] = lc_bytes
+    if code_sig_offset is not None:
+        # Insert LC_LOAD_DYLIB before LC_CODE_SIGNATURE so LC_CODE_SIGNATURE stays last.
+        data[code_sig_offset : code_sig_offset + cmdsize] = lc_bytes
+        data[code_sig_offset + cmdsize : code_sig_offset + cmdsize + len(code_sig_bytes)] = code_sig_bytes
+    else:
+        data[cmd_end : cmd_end + cmdsize] = lc_bytes
     struct.pack_into("<II", data, 16, ncmds + 1, sizeofcmds + cmdsize)
 
     binary_path.write_bytes(data)
-    print(f"[macho] Injected {dylib_install_name} (cmdsize={cmdsize}, free_pad_before={free_pad}, ncmds={ncmds+1})")
+    print(f"[macho] Injected {dylib_install_name} before LC_CODE_SIGNATURE={code_sig_offset is not None} (cmdsize={cmdsize}, free_pad_before={free_pad}, ncmds={ncmds+1})")
 
 
 def patch_offline_configs(app_dir: Path) -> None:
@@ -172,11 +184,18 @@ def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
                 for f in files:
                     fp = root_p / f
                     arc = fp.relative_to(tmpdir).as_posix()
+                    raw_bytes = fp.read_bytes()
+                    is_macho = len(raw_bytes) >= 4 and raw_bytes[:4] in (
+                        b"\xcf\xfa\xed\xfe",
+                        b"\xfe\xed\xfa\xcf",
+                        b"\xca\xfe\xba\xbe",
+                        b"\xbe\xba\xfe\xca",
+                    )
                     zi = zipfile.ZipInfo.from_file(fp, arcname=arc)
-                    if arc in ("Payload/agar.io.app/agar.io", "Payload/agar.io.app/Frameworks/libAgarParity.dylib"):
-                        zi.create_system = 3
-                        zi.external_attr = (0o755 & 0xFFFF) << 16
-                    zf.writestr(zi, fp.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+                    zi.create_system = 3
+                    mode = 0o100755 if (is_macho or arc == "Payload/agar.io.app/agar.io" or arc.endswith(".dylib")) else 0o100644
+                    zi.external_attr = mode << 16
+                    zf.writestr(zi, raw_bytes, compress_type=zipfile.ZIP_DEFLATED)
 
         if out_ipa.exists():
             out_ipa.unlink()

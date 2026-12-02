@@ -125,11 +125,15 @@ static id HookedDictionaryWithContentsOfFile(Class self, SEL _cmd, NSString *pat
 }
 
 static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **error) {
-    NSJSONReadingOptions mutableOpt = opt | NSJSONReadingMutableContainers;
-    id result = ((id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))sOrigJSONObjectWithData)(self, _cmd, data, mutableOpt, error);
-    if (![result isKindOfClass:[NSMutableDictionary class]]) return result;
+    id result = ((id (*)(Class, SEL, NSData *, NSJSONReadingOptions, NSError **))sOrigJSONObjectWithData)(self, _cmd, data, opt, error);
+    if (![result isKindOfClass:[NSDictionary class]]) return result;
 
-    NSMutableDictionary *root = (NSMutableDictionary *)result;
+    NSDictionary *dict = (NSDictionary *)result;
+    BOOL hasValueMap = [dict[@"valueMap"] isKindOfClass:[NSDictionary class]];
+    BOOL hasGameConfig = [dict[@"gameConfig"] isKindOfClass:[NSDictionary class]];
+    if (!hasValueMap && !hasGameConfig) return result;
+
+    NSMutableDictionary *root = DeepMutableCopyIfNeeded(dict);
     AgarParityConfig *cfg = AgarParityConfig.shared;
 
     if ([root[@"valueMap"] isKindOfClass:[NSMutableDictionary class]]) {
