@@ -13,6 +13,7 @@ namespace {
 static IMP sOrigCalculateZoom = NULL;
 static IMP sOrigOnInputAxisChanged = NULL;
 static IMP sOrigControlsShootMass = NULL;
+static IMP sOrigControlsMaybeShootMass = NULL;
 static IMP sOrigControlsSplitPlayer = NULL;
 static IMP sOrigArrayWithContentsOfFile = NULL;
 static IMP sOrigDictWithContentsOfFile = NULL;
@@ -95,18 +96,56 @@ static id DeepMutableCopyIfNeeded(id obj) {
     return obj;
 }
 
+static void PatchFTUEArrayInPlace(NSMutableArray *arr) {
+    for (id item in arr) {
+        if (![item isKindOfClass:[NSMutableDictionary class]]) continue;
+        NSMutableDictionary *entry = (NSMutableDictionary *)item;
+        NSDictionary *keyDict = [entry[@"key"] isKindOfClass:[NSDictionary class]] ? entry[@"key"] : nil;
+        NSString *keyName = [keyDict[@"_value"] isKindOfClass:[NSString class]] ? keyDict[@"_value"] : nil;
+        NSMutableDictionary *valDict = [entry[@"value"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"value"] : nil;
+        if (!keyName || !valDict) continue;
+
+        id inner = valDict[@"_value"];
+        if ([keyName isEqualToString:@"isNewUserFlowEnabled"] || [keyName isEqualToString:@"isEasyModeAllowedOnSoloLevelling"]) {
+            if ([inner isKindOfClass:[NSMutableDictionary class]]) {
+                NSMutableDictionary *ab = (NSMutableDictionary *)inner;
+                for (NSString *sk in @[@"A", @"B", @"Control", @"default"]) {
+                    if (ab[sk]) ab[sk] = @"NO";
+                }
+            } else {
+                valDict[@"_value"] = @"NO";
+            }
+        } else if ([keyName isEqualToString:@"classicMoreGamesUnlockLevel"] ||
+                   [keyName isEqualToString:@"amountOfFTUEEasyModeGames"] ||
+                   [keyName isEqualToString:@"minGamesBeforeSpawningAllTokens"] ||
+                   [keyName isEqualToString:@"numberOfFTUEPotions"]) {
+            if ([inner isKindOfClass:[NSMutableDictionary class]]) {
+                NSMutableDictionary *ab = (NSMutableDictionary *)inner;
+                for (NSString *sk in @[@"A", @"B", @"Control", @"default"]) {
+                    if (ab[sk]) ab[sk] = @(0);
+                }
+            } else {
+                valDict[@"_value"] = @(0);
+            }
+        }
+    }
+}
+
 static id HookedArrayWithContentsOfFile(Class self, SEL _cmd, NSString *path) {
     id result = ((id (*)(Class, SEL, NSString *))sOrigArrayWithContentsOfFile)(self, _cmd, path);
     if (![result isKindOfClass:[NSArray class]] || !path) return result;
 
     if ([path containsString:@"Slice_Offline Mode - Settings"] ||
-        [path containsString:@"Slice_Offline Mode - Bots"]) {
+        [path containsString:@"Slice_Offline Mode - Bots"] ||
+        [path containsString:@"Slice_Default Settings - FTUE"]) {
         NSMutableArray *m = DeepMutableCopyIfNeeded(result);
         AgarParityConfig *cfg = AgarParityConfig.shared;
-        if ([path containsString:@"Settings"]) {
+        if ([path containsString:@"Offline Mode - Settings"]) {
             PatchOfflineSettingsArrayInPlace(m, cfg);
-        } else {
+        } else if ([path containsString:@"Offline Mode - Bots"]) {
             PatchOfflineBotsArrayInPlace(m, cfg);
+        } else {
+            PatchFTUEArrayInPlace(m);
         }
         return m;
     }
@@ -150,6 +189,9 @@ static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONRea
         if ([gc[@"Offline Mode - Bots"] isKindOfClass:[NSMutableArray class]]) {
             PatchOfflineBotsArrayInPlace(gc[@"Offline Mode - Bots"], cfg);
         }
+        if ([gc[@"Default Settings - FTUE"] isKindOfClass:[NSMutableArray class]]) {
+            PatchFTUEArrayInPlace(gc[@"Default Settings - FTUE"]);
+        }
     }
     return root;
 }
@@ -172,6 +214,25 @@ static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopp
         float dy = mag > 1e-4 ? (float)(axis.y / mag) : 0.0f;
         float speed = (float)fmin(1.0, mag);
         [client sendInputX:dx y:dy speed:speed stop:stopped];
+    }
+}
+
+static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    if (!cfg.macroEnabled || !sOrigControlsShootMass) {
+        if (sOrigControlsMaybeShootMass) ((void (*)(id, SEL))sOrigControlsMaybeShootMass)(self, _cmd);
+        return;
+    }
+    static CFTimeInterval sLastMacroFire = 0.0;
+    CFTimeInterval now = CACurrentMediaTime();
+    double intervalSec = MAX(15, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
+    if (now - sLastMacroFire < intervalSec) return;
+    sLastMacroFire = now;
+
+    ((void (*)(id, SEL))sOrigControlsShootMass)(self, NSSelectorFromString(@"shootMass"));
+    AgarMacroServerClient *client = AgarMacroServerClient.shared;
+    if (client.state == AgarMacroConnStateConnected) {
+        [client sendEjectTimes:1];
     }
 }
 
@@ -237,6 +298,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 @property (nonatomic, strong) UITextField *hostField;
 @property (nonatomic, strong) UITextField *portField;
 @property (nonatomic, strong) UITextField *nickField;
+@property (nonatomic, strong) UITextField *partyField;
 @property (nonatomic, strong) NSTimer *statusTimer;
 + (instancetype)shared;
 - (void)attachIfNeeded;
@@ -680,22 +742,36 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 
     [stack addArrangedSubview:[self toggleRowWithTitle:@"Unlock All Skins" isOn:cfg.unlockAllSkins action:@selector(onToggleSkins:)]];
     [stack addArrangedSubview:[self toggleRowWithTitle:@"Unlock All Emotes" isOn:cfg.unlockAllEmojis action:@selector(onToggleEmojis:)]];
+    [stack addArrangedSubview:[self toggleRowWithTitle:@"3x Mass Boost Active" isOn:cfg.massBoostActive action:@selector(onToggleMassBoost:)]];
+    [stack addArrangedSubview:[self toggleRowWithTitle:@"3x XP Boost Active" isOn:cfg.xpBoostActive action:@selector(onToggleXpBoost:)]];
     [stack addArrangedSubview:[self toggleRowWithTitle:@"Block Miniclip / Ad Servers" isOn:cfg.blockRealServers action:@selector(onToggleBlockServers:)]];
 
     UILabel *walletInfo = [[UILabel alloc] init];
-    walletInfo.text = [NSString stringWithFormat:@"Wallet Override: %lu Coins  |  %lu DNA",
-                       (unsigned long)cfg.freeCoins, (unsigned long)cfg.freeDNA];
+    walletInfo.text = [NSString stringWithFormat:@"Level %ld | %lu Coins | %lu DNA",
+                       (long)cfg.playerLevel, (unsigned long)cfg.freeCoins, (unsigned long)cfg.freeDNA];
     walletInfo.font = [UIFont systemFontOfSize:12];
     walletInfo.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.30 alpha:1.0];
     [stack addArrangedSubview:walletInfo];
 
-    [stack addArrangedSubview:[self sectionLabel:@"CUSTOM SERVER (MacroProtocol v4)"]];
+    [stack addArrangedSubview:[self sectionLabel:@"CUSTOM SERVER & PARTY (MacroProtocol v4)"]];
     self.hostField = [self styledFieldWithText:cfg.customServerHost placeholder:@"Host / IP (e.g. 192.168.1.50)" keyboard:UIKeyboardTypeURL];
     self.portField = [self styledFieldWithText:[NSString stringWithFormat:@"%ld", (long)cfg.customServerPort] placeholder:@"34567" keyboard:UIKeyboardTypeNumberPad];
     self.nickField = [self styledFieldWithText:cfg.playerNickname placeholder:@"Nickname" keyboard:UIKeyboardTypeDefault];
+    self.partyField = [self styledFieldWithText:cfg.partyCode placeholder:@"Party Code (6 chars, blank=none)" keyboard:UIKeyboardTypeASCIICapable];
+    self.partyField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
     [stack addArrangedSubview:self.hostField];
     [stack addArrangedSubview:self.portField];
     [stack addArrangedSubview:self.nickField];
+    [stack addArrangedSubview:self.partyField];
+
+    UIStackView *partyRow = [[UIStackView alloc] init];
+    partyRow.axis = UILayoutConstraintAxisHorizontal;
+    partyRow.spacing = 6;
+    partyRow.distribution = UIStackViewDistributionFillEqually;
+    [partyRow addArrangedSubview:[self styledButton:@"Create Party" color:[UIColor colorWithRed:0.20 green:0.60 blue:0.78 alpha:1.0] action:@selector(onCreateParty)]];
+    [partyRow addArrangedSubview:[self styledButton:@"Join Party" color:[UIColor colorWithRed:0.35 green:0.55 blue:0.85 alpha:1.0] action:@selector(onJoinParty)]];
+    [partyRow addArrangedSubview:[self styledButton:@"Leave Party" color:[UIColor colorWithRed:0.50 green:0.30 blue:0.35 alpha:1.0] action:@selector(onLeaveParty)]];
+    [stack addArrangedSubview:partyRow];
 
     UILabel *l7 = nil;
     [stack addArrangedSubview:[self sliderRowWithTitle:@"Custom Server Feed Bots" min:0 max:25 value:cfg.feedBotCount valueLabel:&l7 action:@selector(onFeedBots:)]];
@@ -750,6 +826,8 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onToggleSkins:(UISwitch *)sw { AgarParityConfig.shared.unlockAllSkins = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleEmojis:(UISwitch *)sw { AgarParityConfig.shared.unlockAllEmojis = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleBlockServers:(UISwitch *)sw { AgarParityConfig.shared.blockRealServers = sw.isOn; [AgarParityConfig.shared save]; }
+- (void)onToggleMassBoost:(UISwitch *)sw { AgarParityConfig.shared.massBoostActive = sw.isOn; [AgarParityConfig.shared save]; }
+- (void)onToggleXpBoost:(UISwitch *)sw { AgarParityConfig.shared.xpBoostActive = sw.isOn; [AgarParityConfig.shared save]; }
 
 - (void)onApplyConfig {
     [AgarParityConfig.shared save];
@@ -771,7 +849,37 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     NSInteger port = [self.portField.text integerValue];
     cfg.customServerPort = (port > 0 && port <= 65535) ? port : 34567;
     if (self.nickField.text.length > 0) cfg.playerNickname = self.nickField.text;
+    cfg.partyCode = [(self.partyField.text ?: @"") uppercaseString];
     [cfg save];
+}
+
+- (void)onCreateParty {
+    static NSString * const alphabet = @"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    NSMutableString *code = [NSMutableString stringWithCapacity:6];
+    for (int i = 0; i < 6; i++) {
+        uint32_t idx = arc4random_uniform((uint32_t)alphabet.length);
+        [code appendFormat:@"%C", [alphabet characterAtIndex:idx]];
+    }
+    self.partyField.text = code;
+    [self syncServerFieldsToConfig];
+    if (self.hostField.text.length > 0) [self onConnectServer];
+    else self.serverStatusLabel.text = [NSString stringWithFormat:@"Party created: %@ (enter host to connect)", code];
+}
+
+- (void)onJoinParty {
+    [self syncServerFieldsToConfig];
+    if (self.hostField.text.length > 0) [self onConnectServer];
+    else self.serverStatusLabel.text = [NSString stringWithFormat:@"Party set: %@ (enter host to connect)", AgarParityConfig.shared.partyCode];
+}
+
+- (void)onLeaveParty {
+    self.partyField.text = @"";
+    [self syncServerFieldsToConfig];
+    if (AgarMacroServerClient.shared.state == AgarMacroConnStateConnected) {
+        [self onConnectServer];
+    } else {
+        self.serverStatusLabel.text = @"Left party";
+    }
 }
 
 - (void)onConnectServer {
@@ -1014,6 +1122,10 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
     // 3. Macro Eject & Split Forwarding
     Class controlsWidget = NSClassFromString(@"ControlsWidget");
     if (controlsWidget) {
+        AgarSwizzleInstance(controlsWidget,
+                            NSSelectorFromString(@"maybeShootMass"),
+                            (IMP)HookedControlsMaybeShootMass,
+                            &sOrigControlsMaybeShootMass);
         AgarSwizzleInstance(controlsWidget,
                             NSSelectorFromString(@"shootMass"),
                             (IMP)HookedControlsShootMass,

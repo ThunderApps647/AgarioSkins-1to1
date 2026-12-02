@@ -116,6 +116,33 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
     print("[patch] Patched sub_1001A0F54 (0x1a0f54) -> mov w0, #0; ret")
 
 
+def _patch_ftue_entries(entries: list) -> None:
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        k = entry.get("key", {}).get("_value")
+        v = entry.get("value")
+        if not isinstance(v, dict):
+            continue
+        inner = v.get("_value")
+        if k == "isNewUserFlowEnabled":
+            if isinstance(inner, dict):
+                for sk in ("A", "B", "Control", "default"):
+                    if sk in inner:
+                        inner[sk] = "NO"
+            else:
+                v["_value"] = "NO"
+        elif k in ("classicMoreGamesUnlockLevel", "amountOfFTUEEasyModeGames", "minGamesBeforeSpawningAllTokens", "numberOfFTUEPotions"):
+            if isinstance(inner, dict):
+                for sk in ("A", "B", "Control", "default"):
+                    if sk in inner:
+                        inner[sk] = 0
+            else:
+                v["_value"] = 0
+        elif k == "isEasyModeAllowedOnSoloLevelling":
+            v["_value"] = "NO"
+
+
 def patch_offline_configs(app_dir: Path) -> None:
     slice_settings = app_dir / "Slice_Offline Mode - Settings.plist"
     if slice_settings.exists():
@@ -136,10 +163,21 @@ def patch_offline_configs(app_dir: Path) -> None:
                 plistlib.dump(entries, f)
             print("[config] Patched Slice_Offline Mode - Settings.plist")
 
+    slice_ftue = app_dir / "Slice_Default Settings - FTUE.plist"
+    if slice_ftue.exists():
+        with slice_ftue.open("rb") as f:
+            ftue_entries = plistlib.load(f)
+        if isinstance(ftue_entries, list):
+            _patch_ftue_entries(ftue_entries)
+            with slice_ftue.open("wb") as f:
+                plistlib.dump(ftue_entries, f)
+            print("[config] Patched Slice_Default Settings - FTUE.plist")
+
     game_cfg = app_dir / "GameConfiguration.json"
     if game_cfg.exists():
         data = json.loads(game_cfg.read_text(encoding="utf-8"))
         gc = data.get("gameConfig", {})
+        changed = False
         off = gc.get("Offline Mode - Settings")
         if isinstance(off, list):
             for entry in off:
@@ -150,8 +188,14 @@ def patch_offline_configs(app_dir: Path) -> None:
                         v["_value"] = 999999
                     elif k == "isOfflineAvailable":
                         v["_value"] = "YES"
+            changed = True
+        ftue = gc.get("Default Settings - FTUE")
+        if isinstance(ftue, list):
+            _patch_ftue_entries(ftue)
+            changed = True
+        if changed:
             game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-            print("[config] Patched GameConfiguration.json Offline Mode - Settings")
+            print("[config] Patched GameConfiguration.json Offline Mode & FTUE Settings")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:

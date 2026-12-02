@@ -1,4 +1,5 @@
 #import "AgarMacroServerClient.h"
+#import "AgarParityConfig.h"
 #import <Network/Network.h>
 #import <QuartzCore/QuartzCore.h>
 #include <vector>
@@ -275,13 +276,14 @@ struct ByteReaderCpp {
 }
 
 - (void)sendHelloLocked {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
     ByteWriterCpp w;
     w.u8(MsgHello);
     w.u16(4); // ProtoConst.version == 4
     w.str(_pendingNickname ?: @"Player");
     w.str(_pendingSkin ?: @"");
-    w.i32(-1);
-    w.str(@"");
+    w.i32((int32_t)cfg.playerLevel);
+    w.str(cfg.partyCode ?: @"");
     [self sendPayloadLocked:w.buf];
 }
 

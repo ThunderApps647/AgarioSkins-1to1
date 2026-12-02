@@ -29,7 +29,9 @@ static std::string LowercaseCopy(const std::string &in) {
     return out;
 }
 
-static BOOL ShouldBlockHost(NSString *host) {
+static BOOL ShouldBlockRequest(NSURLRequest *request) {
+    NSURL *url = request.URL;
+    NSString *host = url.host;
     if (!host.length || ![AgarParityConfig shared].blockRealServers) return NO;
     NSString *lh = host.lowercaseString;
     NSString *custom = [AgarParityConfig shared].customServerHost.lowercaseString;
@@ -38,19 +40,45 @@ static BOOL ShouldBlockHost(NSString *host) {
         [lh hasPrefix:@"192.168."] || [lh hasPrefix:@"10."] || [lh hasPrefix:@"172.16."]) {
         return NO;
     }
-    static NSArray<NSString *> *blockedSubstrings = nil;
+
+    NSString *fullUrl = url.absoluteString.lowercaseString ?: @"";
+    NSString *path = url.path.lowercaseString ?: @"";
+
+    static NSArray<NSString *> *adAndAnalyticsTokens = nil;
+    static NSArray<NSString *> *assetAllowExts = nil;
+    static NSArray<NSString *> *assetAllowTokens = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        blockedSubstrings = @[
-            @"miniclip", @"agar.io", @"agario", @"applovin", @"tapjoy", @"inmobi",
-            @"moloco", @"ironsrc", @"supersonicads", @"vungle", @"unityads", @"unity3d",
-            @"doubleclick", @"googlesyndication", @"googleadservices", @"admob", @"app-measurement",
-            @"firebase", @"crashlytics", @"datadog", @"appsflyer", @"adjust.com",
-            @"chartboost", @"bidmachine", @"appodeal", @"omid", @"moatads", @"facebook.com", @"graph.facebook"
+        adAndAnalyticsTokens = @[
+            @"applovin", @"tapjoy", @"inmobi", @"moloco", @"ironsrc", @"supersonicads",
+            @"vungle", @"unityads", @"unity3d", @"doubleclick", @"googlesyndication",
+            @"googleadservices", @"admob", @"app-measurement", @"firebase", @"crashlytics",
+            @"datadog", @"appsflyer", @"adjust.com", @"chartboost", @"bidmachine",
+            @"appodeal", @"omid", @"moatads", @"facebook.com", @"graph.facebook",
+            @"mintegral", @"mtgglobals"
+        ];
+        assetAllowExts = @[
+            @".png", @".jpg", @".jpeg", @".webp", @".atlas",
+            @".skel", @".plist", @".zip", @".bin", @".ccbi"
+        ];
+        assetAllowTokens = @[
+            @"skin", @"emoji", @"cdn", @"static", @"assets",
+            @"cloudfront", @"akamai", @"fastly"
         ];
     });
-    for (NSString *tok in blockedSubstrings) {
+
+    for (NSString *tok in adAndAnalyticsTokens) {
         if ([lh containsString:tok]) return YES;
+    }
+    for (NSString *ext in assetAllowExts) {
+        if ([path hasSuffix:ext]) return NO;
+    }
+    for (NSString *tok in assetAllowTokens) {
+        if ([fullUrl containsString:tok]) return NO;
+    }
+
+    if ([lh containsString:@"miniclip"] || [lh containsString:@"agar.io"] || [lh containsString:@"agario"]) {
+        return YES;
     }
     return NO;
 }
@@ -63,7 +91,7 @@ static BOOL ShouldBlockHost(NSString *host) {
 @implementation AgarHostBlockerProtocol
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
-    return ShouldBlockHost(request.URL.host);
+    return ShouldBlockRequest(request);
 }
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
@@ -145,6 +173,23 @@ extern "C" void AgarEnsurePostLoginServices(void) {
         SEL initPostSel = NSSelectorFromString(@"initializePostLoginServices");
         if (app && [app respondsToSelector:initPostSel]) {
             ((void (*)(id, SEL))objc_msgSend)(app, initPostSel);
+        }
+        Class usCls = NSClassFromString(@"UserSettings");
+        SEL usSharedSel = NSSelectorFromString(@"userSettings");
+        if (usCls && [usCls respondsToSelector:usSharedSel]) {
+            id us = ((id (*)(Class, SEL))objc_msgSend)(usCls, usSharedSel);
+            if (us) {
+                SEL loadDefSel = NSSelectorFromString(@"loadDefaultSettings:");
+                if ([us respondsToSelector:loadDefSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, loadDefSel, NO);
+                SEL setSkinsSel = NSSelectorFromString(@"setShowSkins:");
+                if ([us respondsToSelector:setSkinsSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setSkinsSel, YES);
+                SEL setEmojiSel = NSSelectorFromString(@"setShowEmojiWidget:");
+                if ([us respondsToSelector:setEmojiSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setEmojiSel, YES);
+                SEL setNickSel = NSSelectorFromString(@"setShowNicknames:");
+                if ([us respondsToSelector:setNickSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setNickSel, YES);
+                SEL setMassSel = NSSelectorFromString(@"setShowMass:");
+                if ([us respondsToSelector:setMassSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setMassSel, YES);
+            }
         }
     });
 }
@@ -313,7 +358,64 @@ static void Agar_playButtonCallback(id self, SEL _cmd) {
     }
 }
 
-// MARK: - UserWallet free coins, DNA, skins & emojis
+// MARK: - UserInfo Level / FTUE / Boosts & UserSettings offline hooks
+
+static IMP gOrigUserInfoLevel = NULL;
+static IMP gOrigUserInfoJoinedLevel = NULL;
+static IMP gOrigUserInfoHasActiveBoost = NULL;
+static IMP gOrigUserSettingsShowEmoji = NULL;
+
+static int Agar_userInfoLevel(id self, SEL _cmd) {
+    int orig = gOrigUserInfoLevel ? ((int (*)(id, SEL))gOrigUserInfoLevel)(self, _cmd) : 1;
+    int target = (int)MAX(10, [AgarParityConfig shared].playerLevel);
+    return MAX(orig, target);
+}
+
+static int Agar_userInfoJoinedLevel(id self, SEL _cmd) {
+    int orig = gOrigUserInfoJoinedLevel ? ((int (*)(id, SEL))gOrigUserInfoJoinedLevel)(self, _cmd) : 1;
+    int target = (int)MAX(10, [AgarParityConfig shared].playerLevel);
+    return MAX(orig, target);
+}
+
+static BOOL Agar_userInfoHasActiveBoost(id self, SEL _cmd, int boostType) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (boostType == 1 && cfg.xpBoostActive) return YES;
+    if (boostType == 2 && cfg.massBoostActive) return YES;
+    return gOrigUserInfoHasActiveBoost ? ((BOOL (*)(id, SEL, int))gOrigUserInfoHasActiveBoost)(self, _cmd, boostType) : NO;
+}
+
+static BOOL Agar_userSettingsShowEmoji(id self, SEL _cmd) {
+    if ([AgarParityConfig shared].unlockAllEmojis) return YES;
+    return gOrigUserSettingsShowEmoji ? ((BOOL (*)(id, SEL))gOrigUserSettingsShowEmoji)(self, _cmd) : NO;
+}
+
+static void Agar_userSettingsMaybeUpdateServer(id self, SEL _cmd) {
+    (void)_cmd;
+    SEL ackSel = NSSelectorFromString(@"acknowledgeSettings");
+    if (self && [self respondsToSelector:ackSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(self, ackSel);
+    }
+}
+
+static void Agar_menuMassButtonCallback(id self, SEL _cmd) {
+    (void)_cmd;
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    cfg.massBoostActive = !cfg.massBoostActive;
+    [cfg save];
+    SEL updSel = NSSelectorFromString(@"updateBoostButtons");
+    if (self && [self respondsToSelector:updSel]) ((void (*)(id, SEL))objc_msgSend)(self, updSel);
+}
+
+static void Agar_menuXpButtonCallback(id self, SEL _cmd) {
+    (void)_cmd;
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    cfg.xpBoostActive = !cfg.xpBoostActive;
+    [cfg save];
+    SEL updSel = NSSelectorFromString(@"updateBoostButtons");
+    if (self && [self respondsToSelector:updSel]) ((void (*)(id, SEL))objc_msgSend)(self, updSel);
+}
+
+// MARK: - UserWallet free coins, DNA, skins, potions, boosts & emojis
 
 static IMP gOrigQuantityOwnedOf = NULL;
 static IMP gOrigQuantityOwnedWith = NULL;
@@ -335,7 +437,12 @@ static unsigned long long Agar_quantityOwnedOf(id self, SEL _cmd, const void *cp
         if (lower.find("dna") != std::string::npos || lower == "softcurrency_1") {
             return MAX(orig, (unsigned long long)cfg.freeDNA);
         }
-        if (cfg.unlockAllSkins && (lower.find("skin") != std::string::npos || lower.find("potion") != std::string::npos || lower.find("boost") != std::string::npos)) {
+        if (lower.find("potion") != std::string::npos || lower.find("boost") != std::string::npos ||
+            lower.find("token") != std::string::npos || lower.find("ticket") != std::string::npos ||
+            lower.find("slot") != std::string::npos || lower.find("key") != std::string::npos) {
+            return MAX(orig, 99ULL);
+        }
+        if (cfg.unlockAllSkins && lower.find("skin") != std::string::npos) {
             return MAX(orig, 1ULL);
         }
         if (cfg.unlockAllEmojis && lower.find("emoji") != std::string::npos) {
@@ -400,7 +507,6 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayBurst"), (IMP)Agar_alwaysYES, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateNewsfeedButton"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateFriendsOnlineCounter"), (IMP)Agar_noopVoid, NULL);
-        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updatePartyMode"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSkinEditorSpeechBubble"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSeasonsSpeechBubble"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSeasonsPotionsSpeechBubble"), (IMP)Agar_noopVoid, NULL);
@@ -410,7 +516,24 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsPotionsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"playButtonCallback"), (IMP)Agar_playButtonCallback, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"massButtonCallback"), (IMP)Agar_menuMassButtonCallback, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"xpButtonCallback"), (IMP)Agar_menuXpButtonCallback, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"enterWithPreviousState:fromStack:"), (IMP)Agar_menuMainEnter, &gOrigMenuMainEnter);
+    }
+
+    Class userInfoCls = NSClassFromString(@"UserInfo");
+    if (userInfoCls) {
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"level"), (IMP)Agar_userInfoLevel, &gOrigUserInfoLevel);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"gameJoinedLevel"), (IMP)Agar_userInfoJoinedLevel, &gOrigUserInfoJoinedLevel);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"isPayingUser"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(userInfoCls, NSSelectorFromString(@"hasActiveBoostWithType:"), (IMP)Agar_userInfoHasActiveBoost, &gOrigUserInfoHasActiveBoost);
+    }
+
+    Class userSettingsCls = NSClassFromString(@"UserSettings");
+    if (userSettingsCls) {
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"maybeUpdateSettingsOnServer"), (IMP)Agar_userSettingsMaybeUpdateServer, NULL);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"unknownSkinFallbackEquip"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showEmojiWidget"), (IMP)Agar_userSettingsShowEmoji, &gOrigUserSettingsShowEmoji);
     }
 
     Class menuMainViewCls = NSClassFromString(@"MenuMainView");

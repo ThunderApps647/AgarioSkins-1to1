@@ -26,6 +26,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger customServerPort;
 @property (nonatomic, assign) NSInteger feedBotCount;
 @property (nonatomic, copy) NSString *playerNickname;
+@property (nonatomic, assign) NSInteger playerLevel;
+@property (nonatomic, assign) BOOL massBoostActive;
+@property (nonatomic, assign) BOOL xpBoostActive;
+@property (nonatomic, copy) NSString *partyCode;
 
 - (void)save;
 - (double)playerStartRadius;

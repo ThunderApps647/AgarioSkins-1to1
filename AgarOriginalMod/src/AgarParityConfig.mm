@@ -18,6 +18,10 @@ static NSString * const kKeyCustomSrvHost   = @"agar_mod_customServerHost";
 static NSString * const kKeyCustomSrvPort   = @"agar_mod_customServerPort";
 static NSString * const kKeyFeedBotCount    = @"agar_mod_feedBotCount";
 static NSString * const kKeyNickname        = @"agar_mod_nickname";
+static NSString * const kKeyPlayerLevel     = @"agar_mod_playerLevel";
+static NSString * const kKeyMassBoostActive = @"agar_mod_massBoostActive";
+static NSString * const kKeyXpBoostActive   = @"agar_mod_xpBoostActive";
+static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
 
 @implementation AgarParityConfig
 
@@ -51,7 +55,11 @@ static NSString * const kKeyNickname        = @"agar_mod_nickname";
             kKeyCustomSrvHost: @"127.0.0.1",
             kKeyCustomSrvPort: @(34567),
             kKeyFeedBotCount: @(0),
-            kKeyNickname: @"Player"
+            kKeyNickname: @"Player",
+            kKeyPlayerLevel: @(100),
+            kKeyMassBoostActive: @(YES),
+            kKeyXpBoostActive: @(YES),
+            kKeyPartyCode: @""
         }];
         _playerStartMass = [ud doubleForKey:kKeyStartMass];
         _botStartMass = [ud doubleForKey:kKeyBotStartMass];
@@ -70,6 +78,10 @@ static NSString * const kKeyNickname        = @"agar_mod_nickname";
         _customServerPort = [ud integerForKey:kKeyCustomSrvPort];
         _feedBotCount = [ud integerForKey:kKeyFeedBotCount];
         _playerNickname = [[ud stringForKey:kKeyNickname] copy] ?: @"Player";
+        _playerLevel = MAX(10, [ud integerForKey:kKeyPlayerLevel]);
+        _massBoostActive = [ud boolForKey:kKeyMassBoostActive];
+        _xpBoostActive = [ud boolForKey:kKeyXpBoostActive];
+        _partyCode = [[ud stringForKey:kKeyPartyCode] copy] ?: @"";
     }
     return self;
 }
@@ -93,6 +105,10 @@ static NSString * const kKeyNickname        = @"agar_mod_nickname";
     [ud setInteger:_customServerPort forKey:kKeyCustomSrvPort];
     [ud setInteger:_feedBotCount forKey:kKeyFeedBotCount];
     [ud setObject:_playerNickname forKey:kKeyNickname];
+    [ud setInteger:_playerLevel forKey:kKeyPlayerLevel];
+    [ud setBool:_massBoostActive forKey:kKeyMassBoostActive];
+    [ud setBool:_xpBoostActive forKey:kKeyXpBoostActive];
+    [ud setObject:_partyCode ?: @"" forKey:kKeyPartyCode];
     [ud synchronize];
 }
 
