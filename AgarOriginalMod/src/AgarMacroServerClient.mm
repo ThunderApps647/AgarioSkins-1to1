@@ -186,9 +186,9 @@ struct ByteReaderCpp {
         self->_conn = conn;
         nw_connection_set_queue(conn, self->_queue);
 
-        __weak typeof(self) weakSelf = self;
+        __weak AgarMacroServerClient *weakSelf = self;
         nw_connection_set_state_changed_handler(conn, ^(nw_connection_state_t nwState, nw_error_t error) {
-            __strong typeof(weakSelf) strongSelf = weakSelf;
+            AgarMacroServerClient *strongSelf = weakSelf;
             if (!strongSelf || strongSelf->_conn != conn) return;
 
             if (nwState == nw_connection_state_ready) {
@@ -237,9 +237,9 @@ struct ByteReaderCpp {
     [self stopPingTimerLocked];
     _pingTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
     dispatch_source_set_timer(_pingTimer, dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), 2 * NSEC_PER_SEC, 200 * NSEC_PER_MSEC);
-    __weak typeof(self) weakSelf = self;
+    __weak AgarMacroServerClient *weakSelf = self;
     dispatch_source_set_event_handler(_pingTimer, ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        AgarMacroServerClient *strongSelf = weakSelf;
         if (!strongSelf || strongSelf.state != AgarMacroConnStateConnected) return;
         ByteWriterCpp w;
         w.u8(MsgPing);
@@ -286,10 +286,10 @@ struct ByteReaderCpp {
 }
 
 - (void)startReceiveLoopLocked:(nw_connection_t)conn {
-    __weak typeof(self) weakSelf = self;
+    __weak AgarMacroServerClient *weakSelf = self;
     nw_connection_receive(conn, 1, 65536, ^(dispatch_data_t content, nw_content_context_t context, bool is_complete, nw_error_t error) {
         (void)context;
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        AgarMacroServerClient *strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_conn != conn) return;
 
         if (content) {
