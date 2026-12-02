@@ -12,6 +12,7 @@ namespace {
 
 static IMP sOrigCalculateZoom = NULL;
 static IMP sOrigOnInputAxisChanged = NULL;
+static IMP sOrigControlsSetupControls = NULL;
 static IMP sOrigControlsShootMass = NULL;
 static IMP sOrigControlsMaybeShootMass = NULL;
 static IMP sOrigControlsSplitPlayer = NULL;
@@ -19,6 +20,7 @@ static IMP sOrigArrayWithContentsOfFile = NULL;
 static IMP sOrigDictWithContentsOfFile = NULL;
 static IMP sOrigJSONObjectWithData = NULL;
 static IMP sOrigOfflineArenaUpdate = NULL;
+static __weak id sActiveControlsWidget = nil;
 
 static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
     NSInteger maxBots = cfg.botCount;
@@ -235,7 +237,36 @@ static void AgarClearShootCooldowns(id controlsWidget) {
     }
 }
 
+static void HookedControlsSetupControls(id self, SEL _cmd) {
+    sActiveControlsWidget = self;
+    if (sOrigControlsSetupControls) {
+        ((void (*)(id, SEL))sOrigControlsSetupControls)(self, _cmd);
+    }
+}
+
+static void AgarFireMacroEjectOnce(id stateMachine) {
+    id cw = sActiveControlsWidget;
+    if (cw && sOrigControlsShootMass) {
+        AgarClearShootCooldowns(cw);
+        ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
+    } else if (stateMachine) {
+        SEL topSel = NSSelectorFromString(@"currentStateInstance");
+        if ([stateMachine respondsToSelector:topSel]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)(stateMachine, topSel);
+            SEL onShootSel = NSSelectorFromString(@"onShoot");
+            if (inst && [inst respondsToSelector:onShootSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(inst, onShootSel);
+            }
+        }
+    }
+    AgarMacroServerClient *client = AgarMacroServerClient.shared;
+    if (client.state == AgarMacroConnStateConnected) {
+        [client sendEjectTimes:1];
+    }
+}
+
 static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
+    sActiveControlsWidget = self;
     AgarParityConfig *cfg = AgarParityConfig.shared;
     if (!cfg.macroEnabled || !sOrigControlsShootMass) {
         if (sOrigControlsMaybeShootMass) ((void (*)(id, SEL))sOrigControlsMaybeShootMass)(self, _cmd);
@@ -256,6 +287,7 @@ static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
 }
 
 static void HookedControlsShootMass(id self, SEL _cmd) {
+    sActiveControlsWidget = self;
     static BOOL sInBurst = NO;
     AgarParityConfig *cfg = AgarParityConfig.shared;
     if (cfg.macroEnabled) AgarClearShootCooldowns(self);
@@ -288,6 +320,7 @@ static void HookedControlsShootMass(id self, SEL _cmd) {
 }
 
 static void HookedControlsSplitPlayer(id self, SEL _cmd) {
+    sActiveControlsWidget = self;
     ((void (*)(id, SEL))sOrigControlsSplitPlayer)(self, _cmd);
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
@@ -305,6 +338,10 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 
 @interface AgarModMenuController : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) UIButton *floatingButton;
+@property (nonatomic, strong) UIButton *macroButton;
+@property (nonatomic, assign) BOOL macroButtonUserPositioned;
+@property (nonatomic, strong) NSTimer *macroFireTimer;
+@property (nonatomic, strong) NSTimer *hudVisibilityTimer;
 @property (nonatomic, strong) UIView *backdropView;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UILabel *playerMassLabel;
@@ -323,6 +360,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
 @property (nonatomic, strong) NSTimer *statusTimer;
 + (instancetype)shared;
 - (void)attachIfNeeded;
+- (void)updateMacroButtonVisibility;
 @end
 
 @implementation AgarModMenuController
@@ -457,13 +495,56 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
             self.floatingButton = btn;
         }
 
+        if (!self.macroButton) {
+            UIButton *mbtn = [UIButton buttonWithType:UIButtonTypeCustom];
+            CGFloat defX = MAX(16.0, win.bounds.size.width - 102.0);
+            CGFloat defY = MAX(90.0, win.bounds.size.height - 196.0);
+            mbtn.frame = CGRectMake(defX, defY, 64, 64);
+            mbtn.layer.cornerRadius = 32;
+            mbtn.layer.borderWidth = 2.5;
+            mbtn.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.55 alpha:0.95].CGColor;
+            mbtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.14 blue:0.10 alpha:0.82];
+            mbtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+            [mbtn setTitle:@"MACRO" forState:UIControlStateNormal];
+            [mbtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            mbtn.exclusiveTouch = NO;
+            mbtn.layer.zPosition = 99998;
+            mbtn.hidden = YES;
+
+            [mbtn addTarget:self action:@selector(onMacroButtonDown) forControlEvents:UIControlEventTouchDown];
+            [mbtn addTarget:self
+                     action:@selector(onMacroButtonUp)
+           forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+            UIPanGestureRecognizer *mpan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleMacroDrag:)];
+            [mbtn addGestureRecognizer:mpan];
+            self.macroButton = mbtn;
+        }
+
+        if (self.macroButton.superview != win) {
+            [win addSubview:self.macroButton];
+        }
+        if (!self.macroButtonUserPositioned) {
+            CGFloat defX = MAX(16.0, win.bounds.size.width - 102.0);
+            CGFloat defY = MAX(90.0, win.bounds.size.height - 196.0);
+            self.macroButton.frame = CGRectMake(defX, defY, 64, 64);
+        }
+
         if (self.floatingButton.superview != win) {
             [win addSubview:self.floatingButton];
         }
+        [win bringSubviewToFront:self.macroButton];
         [win bringSubviewToFront:self.floatingButton];
         if (self.backdropView && self.backdropView.superview == win) {
             [win bringSubviewToFront:self.backdropView];
         }
+        if (!self.hudVisibilityTimer) {
+            self.hudVisibilityTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
+                                                                       target:self
+                                                                     selector:@selector(updateMacroButtonVisibility)
+                                                                     userInfo:nil
+                                                                      repeats:YES];
+        }
+        [self updateMacroButtonVisibility];
         AgarClearBlockingOverlays(win, self.floatingButton, self.backdropView);
     });
 }
@@ -481,6 +562,86 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     [pan setTranslation:CGPointZero inView:win];
 }
 
+- (void)handleMacroDrag:(UIPanGestureRecognizer *)pan {
+    UIWindow *win = self.macroButton.window;
+    if (!win) return;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        [self onMacroButtonUp];
+    }
+    CGPoint delta = [pan translationInView:win];
+    CGPoint center = CGPointMake(self.macroButton.center.x + delta.x,
+                                 self.macroButton.center.y + delta.y);
+    CGRect bounds = win.bounds;
+    center.x = MAX(34, MIN(bounds.size.width - 34, center.x));
+    center.y = MAX(48, MIN(bounds.size.height - 34, center.y));
+    self.macroButton.center = center;
+    self.macroButtonUserPositioned = YES;
+    [pan setTranslation:CGPointZero inView:win];
+}
+
+- (void)onMacroFireTick:(NSTimer *)timer {
+    (void)timer;
+    if (!AgarParityConfig.shared.macroEnabled || self.macroButton.hidden) {
+        [self onMacroButtonUp];
+        return;
+    }
+    AgarFireMacroEjectOnce([self currentGameStateMachine]);
+}
+
+- (void)onMacroButtonDown {
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    if (!cfg.macroEnabled) return;
+    self.macroButton.backgroundColor = [UIColor colorWithRed:0.14 green:0.55 blue:0.32 alpha:0.95];
+    self.macroButton.transform = CGAffineTransformMakeScale(0.93, 0.93);
+    AgarFireMacroEjectOnce([self currentGameStateMachine]);
+
+    [self.macroFireTimer invalidate];
+    NSTimeInterval interval = MAX(15, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
+    self.macroFireTimer = [NSTimer scheduledTimerWithTimeInterval:interval
+                                                            target:self
+                                                          selector:@selector(onMacroFireTick:)
+                                                          userInfo:nil
+                                                           repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.macroFireTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)onMacroButtonUp {
+    [self.macroFireTimer invalidate];
+    self.macroFireTimer = nil;
+    self.macroButton.backgroundColor = [UIColor colorWithRed:0.06 green:0.14 blue:0.10 alpha:0.82];
+    self.macroButton.transform = CGAffineTransformIdentity;
+}
+
+- (void)updateMacroButtonVisibility {
+    if (!self.macroButton) return;
+    BOOL shouldShow = NO;
+    if (AgarParityConfig.shared.macroEnabled && (!self.backdropView || self.backdropView.hidden)) {
+        id sm = [self currentGameStateMachine];
+        SEL topSel = NSSelectorFromString(@"currentStateInstance");
+        if (sm && [sm respondsToSelector:topSel]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)(sm, topSel);
+            if (inst) {
+                NSString *clsName = NSStringFromClass([inst class]);
+                if ([clsName containsString:@"ArenaState"]) {
+                    shouldShow = YES;
+                }
+            }
+        }
+    }
+    if (!shouldShow && self.macroFireTimer) {
+        [self onMacroButtonUp];
+    }
+    self.macroButton.hidden = !shouldShow;
+    if (shouldShow && !self.macroButtonUserPositioned && self.macroButton.window) {
+        CGRect b = self.macroButton.window.bounds;
+        CGFloat defX = MAX(16.0, b.size.width - 102.0);
+        CGFloat defY = MAX(90.0, b.size.height - 196.0);
+        if (fabs(self.macroButton.frame.origin.x - defX) > 2.0 || fabs(self.macroButton.frame.origin.y - defY) > 2.0) {
+            self.macroButton.frame = CGRectMake(defX, defY, 64, 64);
+        }
+    }
+}
+
 - (void)togglePanel {
     if (self.backdropView && !self.backdropView.hidden) {
         [self closePanel];
@@ -495,6 +656,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     [self.statusTimer invalidate];
     self.statusTimer = nil;
     [AgarParityConfig.shared save];
+    [self updateMacroButtonVisibility];
 }
 
 - (void)openPanel {
@@ -509,6 +671,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     }
     self.backdropView.frame = win.bounds;
     self.backdropView.hidden = NO;
+    [self updateMacroButtonVisibility];
     [win bringSubviewToFront:self.backdropView];
     [win bringSubviewToFront:self.floatingButton];
 
@@ -843,7 +1006,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onIntervalMs:(UISlider *)s { AgarParityConfig.shared.macroIntervalMs = (NSInteger)(round(s.value / 5.0) * 5.0); [self updateSliderLabels]; }
 - (void)onFeedBots:(UISlider *)s { AgarParityConfig.shared.feedBotCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
 
-- (void)onToggleMacro:(UISwitch *)sw { AgarParityConfig.shared.macroEnabled = sw.isOn; [AgarParityConfig.shared save]; }
+- (void)onToggleMacro:(UISwitch *)sw { AgarParityConfig.shared.macroEnabled = sw.isOn; [AgarParityConfig.shared save]; [self updateMacroButtonVisibility]; }
 - (void)onToggleSkins:(UISwitch *)sw { AgarParityConfig.shared.unlockAllSkins = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleEmojis:(UISwitch *)sw { AgarParityConfig.shared.unlockAllEmojis = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleBlockServers:(UISwitch *)sw { AgarParityConfig.shared.blockRealServers = sw.isOn; [AgarParityConfig.shared save]; }
@@ -1149,6 +1312,10 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
     // 3. Macro Eject & Split Forwarding
     Class controlsWidget = NSClassFromString(@"ControlsWidget");
     if (controlsWidget) {
+        AgarSwizzleInstance(controlsWidget,
+                            NSSelectorFromString(@"setupControls"),
+                            (IMP)HookedControlsSetupControls,
+                            &sOrigControlsSetupControls);
         AgarSwizzleInstance(controlsWidget,
                             NSSelectorFromString(@"maybeShootMass"),
                             (IMP)HookedControlsMaybeShootMass,

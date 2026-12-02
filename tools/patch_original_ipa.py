@@ -208,13 +208,16 @@ def patch_offline_configs(app_dir: Path) -> None:
 
     val_plist_path = app_dir / "ValueMap.plist"
     if val_plist_path.exists():
-        with val_plist_path.open("rb") as f:
-            vm_plist = plistlib.load(f)
-        if isinstance(vm_plist, dict) and isinstance(vm_plist.get("valueMap"), dict):
-            vm_plist["valueMap"]["k10_12_1"] = "YES"
-            with val_plist_path.open("wb") as f:
-                plistlib.dump(vm_plist, f)
-            print("[config] Patched ValueMap.plist rapid fire (k10_12_1 = YES)")
+        try:
+            with val_plist_path.open("rb") as f:
+                vm_plist = plistlib.load(f)
+            if isinstance(vm_plist, dict) and isinstance(vm_plist.get("valueMap"), dict):
+                vm_plist["valueMap"]["k10_12_1"] = "YES"
+                with val_plist_path.open("wb") as f:
+                    plistlib.dump(vm_plist, f)
+                print("[config] Patched ValueMap.plist rapid fire (k10_12_1 = YES)")
+        except Exception:
+            pass
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
