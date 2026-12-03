@@ -41,14 +41,14 @@ static std::string ExtractBasename(const std::string &in) {
 }
 
 static double MinDebounceForSound(const std::string &base) {
-    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.180;
-    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.050;
-    if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.055;
-    if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.045;
-    if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.045;
+    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.165;
+    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.045;
+    if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.045;
+    if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.040;
+    if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.055;
     if (base == "AGAR.IO_sfx_INGAME_gameOver.mp3") return 0.250;
     if (base == "AGAR.IO_sfx_MENU_click.mp3") return 0.025;
-    return 0.020;
+    return 0.015;
 }
 
 static bool AgarIsSoundEffectsEnabledLocked(void) {
@@ -370,4 +370,12 @@ extern "C" void AgarInstallAudioEngineHook(void) {
 extern "C" uint32_t AgarPlaySoundFile(const char *filename, float volume, float pitch) {
     if (!filename || !filename[0]) return 0;
     return PlayEffectInternal(std::string(filename), volume, false, pitch);
+}
+
+extern "C" double AgarLastTimeSoundPlayed(const char *filename) {
+    if (!filename || !filename[0]) return 0.0;
+    std::string base = ExtractBasename(std::string(filename));
+    std::lock_guard<std::mutex> lock(sAudioMutex);
+    auto it = sLastPlayTimes.find(base);
+    return (it != sLastPlayTimes.end()) ? (double)it->second : 0.0;
 }

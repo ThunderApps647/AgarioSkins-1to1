@@ -54,6 +54,13 @@ static NSString *sLastPlayerSkinId = nil;
 static float sLastOutwardAimX = 1.0f;
 static float sLastOutwardAimY = 0.0f;
 static BOOL sHasOutwardAim = NO;
+static BOOL sPauseNoCenterFeedActive = NO;
+static CFTimeInterval sPauseNoCenterFeedUntil = 0.0;
+
+extern "C" void AgarArmPauseNoCenterFeed(void) {
+    sPauseNoCenterFeedActive = YES;
+    sPauseNoCenterFeedUntil = CACurrentMediaTime() + 12.0;
+}
 
 struct AgarConfigValue {
     union {
@@ -674,6 +681,10 @@ static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellA
     return baseZoom * mult;
 }
 
+static float AgarRandomSfxPitch(void) {
+    return 0.94f + ((float)arc4random_uniform(120) / 1000.0f);
+}
+
 static void HookedPlaySoundsOnCellAbsorption(id self, SEL _cmd, id victimCell, id victimId, id killerId) {
     if (victimCell && self) {
         int cellType = 0;
@@ -682,27 +693,42 @@ static void HookedPlaySoundsOnCellAbsorption(id self, SEL _cmd, id victimCell, i
         SEL ivSel = NSSelectorFromString(@"isVirus");
         if ([victimCell respondsToSelector:ctSel]) {
             cellType = ((int (*)(id, SEL))objc_msgSend)(victimCell, ctSel);
-            victimIsVirus = (cellType == 1 || cellType == 3 || cellType == 4);
-        } else if ([victimCell respondsToSelector:ivSel]) {
+        }
+        if ([victimCell respondsToSelector:ivSel]) {
             victimIsVirus = ((BOOL (*)(id, SEL))objc_msgSend)(victimCell, ivSel);
+        } else {
+            victimIsVirus = (cellType == 1 || cellType == 3 || cellType == 4);
         }
 
         Ivar idsIvar = class_getInstanceVariable([self class], "_myCellIds");
         id myIds = idsIvar ? object_getIvar(self, idsIvar) : nil;
         BOOL hasMyIds = [myIds isKindOfClass:[NSArray class]];
+        NSUInteger myCount = hasMyIds ? [(NSArray *)myIds count] : 0;
         BOOL killerMine = (hasMyIds && killerId && [(NSArray *)myIds containsObject:killerId]);
         BOOL victimMine = (hasMyIds && victimId && [(NSArray *)myIds containsObject:victimId]);
 
-        if (victimIsVirus && (killerMine || victimMine)) {
-            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3", 1.0f, 1.0f);
-            return;
-        }
         if (victimMine && killerMine) {
-            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatOwnCell.mp3", 0.9f, 1.0f);
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatOwnCell.mp3", 0.90f, AgarRandomSfxPitch());
             return;
         }
-        if (killerMine && !victimIsVirus) {
-            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatCell.mp3", 0.85f, 1.0f);
+        if (victimIsVirus && killerMine) {
+            if (myCount < 16) {
+                AgarPlaySoundFile("AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3", 1.0f, AgarRandomSfxPitch());
+            }
+            return;
+        }
+        if (killerMine && !victimIsVirus && cellType == 0) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatCell.mp3", 0.90f, AgarRandomSfxPitch());
+            return;
+        }
+        if (victimMine && !killerMine && cellType == 0) {
+            if (myCount > 1) {
+                AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatCell.mp3", 0.85f, AgarRandomSfxPitch());
+            }
+            return;
+        }
+        if (cellType != 0) {
+            // Pellets and ejected mass do not emit virus/eatCell chimes in Agar.io
             return;
         }
     }
@@ -719,6 +745,9 @@ static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopp
         sLastOutwardAimX = (float)(axis.x / mag);
         sLastOutwardAimY = (float)(axis.y / mag);
         sHasOutwardAim = YES;
+        if (mag >= 0.25) {
+            sPauseNoCenterFeedActive = NO;
+        }
     }
     CGPoint forwardedAxis = centered ? CGPointZero : axis;
     ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, forwardedAxis, centered);
@@ -846,12 +875,18 @@ static void HookedControlsShootMass(id self, SEL _cmd) {
 
 static void HookedControlsSplitPlayer(id self, SEL _cmd) {
     sActiveControlsWidget = self;
-    ((void (*)(id, SEL))sOrigControlsSplitPlayer)(self, _cmd);
+    NSUInteger prevCount = 0;
     if (sActiveArenaView) {
         Ivar idsIvar = class_getInstanceVariable([sActiveArenaView class], "_myCellIds");
         id myIds = idsIvar ? object_getIvar(sActiveArenaView, idsIvar) : nil;
-        if ([myIds isKindOfClass:[NSArray class]] && [(NSArray *)myIds count] > 0) {
-            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_split.mp3", 0.9f, 1.0f);
+        if ([myIds isKindOfClass:[NSArray class]]) prevCount = [(NSArray *)myIds count];
+    }
+    ((void (*)(id, SEL))sOrigControlsSplitPlayer)(self, _cmd);
+    if (prevCount > 0 && prevCount < 16) {
+        CFTimeInterval now = CACurrentMediaTime();
+        double lastPlayed = AgarLastTimeSoundPlayed("AGAR.IO_sfx_INGAME_split.mp3");
+        if ((now - lastPlayed) > 0.06) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_split.mp3", 0.90f, AgarRandomSfxPitch());
         }
     }
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
@@ -1110,30 +1145,43 @@ static void AgarSyncAndDriveOfflineWorld(void) {
         auto playerIt = ownerMap.find(playerOwnerId);
         const OwnerSummary *playerOwner = (playerIt != ownerMap.end()) ? &playerIt->second : nullptr;
 
-        // 5a. Prevent center-feeding when joystick is centered (stopped != 0)
+        // 5a. Stopped aim routing: Pause->No arms inward center-feeding; centered joystick preserves outward aim
         if (playerOwner && playerOwner->record && playerOwner->count > 0) {
             uint8_t stopped = *(uint8_t *)(playerOwner->record + 0x50);
             if (stopped != 0) {
-                float aimX = *(float *)(playerOwner->record + 0x54);
-                float aimY = *(float *)(playerOwner->record + 0x58);
-                float amag = sqrtf(aimX * aimX + aimY * aimY);
-                if (amag > 0.05f) {
-                    aimX /= amag;
-                    aimY /= amag;
-                    sLastOutwardAimX = aimX;
-                    sLastOutwardAimY = aimY;
-                    sHasOutwardAim = YES;
-                } else if (sHasOutwardAim) {
-                    aimX = sLastOutwardAimX;
-                    aimY = sLastOutwardAimY;
+                if (sPauseNoCenterFeedActive && wallNow <= sPauseNoCenterFeedUntil && playerOwner->count >= 2) {
+                    for (size_t idx : playerOwner->cellIndices) {
+                        uint8_t *c = allCells[idx].cell;
+                        float dx = playerOwner->cx - allCells[idx].x;
+                        float dy = playerOwner->cy - allCells[idx].y;
+                        float d = sqrtf(dx * dx + dy * dy);
+                        if (d > 1.0f) {
+                            *(float *)(c + 0x1c) = dx / d;
+                            *(float *)(c + 0x20) = dy / d;
+                        }
+                    }
                 } else {
-                    aimX = 1.0f;
-                    aimY = 0.0f;
-                }
-                for (size_t idx : playerOwner->cellIndices) {
-                    uint8_t *c = allCells[idx].cell;
-                    *(float *)(c + 0x1c) = aimX;
-                    *(float *)(c + 0x20) = aimY;
+                    float aimX = *(float *)(playerOwner->record + 0x54);
+                    float aimY = *(float *)(playerOwner->record + 0x58);
+                    float amag = sqrtf(aimX * aimX + aimY * aimY);
+                    if (amag > 0.05f) {
+                        aimX /= amag;
+                        aimY /= amag;
+                        sLastOutwardAimX = aimX;
+                        sLastOutwardAimY = aimY;
+                        sHasOutwardAim = YES;
+                    } else if (sHasOutwardAim) {
+                        aimX = sLastOutwardAimX;
+                        aimY = sLastOutwardAimY;
+                    } else {
+                        aimX = 1.0f;
+                        aimY = 0.0f;
+                    }
+                    for (size_t idx : playerOwner->cellIndices) {
+                        uint8_t *c = allCells[idx].cell;
+                        *(float *)(c + 0x1c) = aimX;
+                        *(float *)(c + 0x20) = aimY;
+                    }
                 }
             }
         }
@@ -1479,14 +1527,17 @@ static void AgarAttachLevelBadgeToCell(id cell, int32_t level) {
         if (lvlIvar) {
             *((int32_t *)((uint8_t *)(__bridge void *)cell + ivar_getOffset(lvlIvar))) = level;
         }
-        Ivar nameRootIvar = class_getInstanceVariable(cls, "_nameRoot");
-        id hostNode = nameRootIvar ? object_getIvar(cell, nameRootIvar) : cell;
-        if (!hostNode) hostNode = cell;
+        Ivar lbIvar = class_getInstanceVariable(cls, "_leagueBadge");
+        id nativeBadge = lbIvar ? object_getIvar(cell, lbIvar) : nil;
+        if (nativeBadge) {
+            // Native LeagueBadge already initialized cleanly via cellState->levelPtr!
+            return;
+        }
 
         SEL getChildTag = NSSelectorFromString(@"getChildByTag:");
-        NSString *badgeText = [NSString stringWithFormat:@"★ Lv.%d", level];
-        if ([hostNode respondsToSelector:getChildTag]) {
-            id existing = ((id (*)(id, SEL, NSInteger))objc_msgSend)(hostNode, getChildTag, 99142);
+        NSString *badgeText = [NSString stringWithFormat:@"★ %d", level];
+        if ([cell respondsToSelector:getChildTag]) {
+            id existing = ((id (*)(id, SEL, NSInteger))objc_msgSend)(cell, getChildTag, 99142);
             if (existing) {
                 SEL setStrSel = NSSelectorFromString(@"setString:");
                 if ([existing respondsToSelector:setStrSel]) {
@@ -1501,7 +1552,7 @@ static void AgarAttachLevelBadgeToCell(id cell, int32_t level) {
         if (!lblCls || ![lblCls respondsToSelector:lblFactory]) return;
 
         id lbl = ((id (*)(Class, SEL, NSString *, NSString *, float))objc_msgSend)(
-            lblCls, lblFactory, badgeText, @"Helvetica-Bold", 16.0f);
+            lblCls, lblFactory, badgeText, @"OpenSans-Bold.ttf", 18.0f);
         if (!lbl) return;
 
         struct AgarCC3B { uint8_t r, g, b; };
@@ -1515,7 +1566,7 @@ static void AgarAttachLevelBadgeToCell(id cell, int32_t level) {
         }
         SEL setPosSel = NSSelectorFromString(@"setPosition:");
         if ([lbl respondsToSelector:setPosSel]) {
-            CGPoint p = CGPointMake(0.0f, 28.0f);
+            CGPoint p = CGPointMake(0.0f, 34.0f);
             ((void (*)(id, SEL, CGPoint))objc_msgSend)(lbl, setPosSel, p);
         }
         SEL setTagSel = NSSelectorFromString(@"setTag:");
@@ -1523,8 +1574,8 @@ static void AgarAttachLevelBadgeToCell(id cell, int32_t level) {
             ((void (*)(id, SEL, NSInteger))objc_msgSend)(lbl, setTagSel, 99142);
         }
         SEL addChildSel = NSSelectorFromString(@"addChild:z:");
-        if ([hostNode respondsToSelector:addChildSel]) {
-            ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(hostNode, addChildSel, lbl, 12);
+        if ([cell respondsToSelector:addChildSel]) {
+            ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(cell, addChildSel, lbl, 20);
         }
     } @catch (...) {
     }
@@ -1620,10 +1671,25 @@ static id HookedSoftBodyCellInit(id self,
             }
         }
     }
+    int32_t injectedLevel = 0;
+    void *origLevelPtr = NULL;
+    BOOL patchedLevelPtr = NO;
+    if (cellState && cellType == 0 && !isShopCell && !isSkinEditorCell && name.length > 0 && cfg.blockRealServers) {
+        injectedLevel = AgarVisibleLevelForCell(ownerId, isBotCell);
+        void **lvlSlot = (void **)((uint8_t *)const_cast<void *>(cellState) + 0x20);
+        if (injectedLevel > 0 && *lvlSlot == NULL) {
+            origLevelPtr = *lvlSlot;
+            *lvlSlot = &injectedLevel;
+            patchedLevelPtr = YES;
+        }
+    }
     id cell = ((id (*)(id, SEL, const void *, NSString *, BOOL, BOOL, BOOL, BOOL))sOrigSoftBodyCellInit)(
         self, _cmd, cellState, name, isShopCell, isPartyCell, isSkinEditorCell, isSoloLevellingCell);
+    if (patchedLevelPtr && cellState) {
+        *((void **)((uint8_t *)const_cast<void *>(cellState) + 0x20)) = origLevelPtr;
+    }
     if (cell && !isShopCell && !isSkinEditorCell) {
-        if (ownerId != 0) {
+        if (ownerId != 0 && (cellType == 0 || cellType == 2)) {
             objc_setAssociatedObject(cell, "agar_cell_owner_id", @(ownerId), OBJC_ASSOCIATION_COPY_NONATOMIC);
         }
         if (cellType == 0 && name.length > 0) {
@@ -1650,12 +1716,12 @@ static id HookedSoftBodyCellInit(id self,
                     AgarApplySkinOutlineColorToCell(cell, botSkinPid);
                 }
             }
-            int32_t visLvl = AgarVisibleLevelForCell(ownerId, isBotCell);
+            int32_t visLvl = (injectedLevel > 0) ? injectedLevel : AgarVisibleLevelForCell(ownerId, isBotCell);
             if (visLvl > 0) {
                 AgarAttachLevelBadgeToCell(cell, visLvl);
             }
-        } else if (cellType != 0 && name.length == 0) {
-            // Ejected mass cells inherit owner's resolved skin color (player or bot)
+        } else if (cellType == 2 && name.length == 0) {
+            // Only cellType == 2 (ejected mass) inherits owner's resolved skin color; never touch viruses (1, 3, 4) or pellets
             NSString *ejectSkinPid = nil;
             if (ownerId != 0) {
                 auto it = sOwnerSkinMap.find(ownerId);
@@ -1678,6 +1744,11 @@ static id HookedSoftBodyCellInit(id self,
 static void HookedSoftBodySetupColor(id self, SEL _cmd) {
     if (sOrigSoftBodySetupColor) {
         ((void (*)(id, SEL))sOrigSoftBodySetupColor)(self, _cmd);
+    }
+    SEL ctSel = NSSelectorFromString(@"cellType");
+    if ([self respondsToSelector:ctSel]) {
+        int ct = ((int (*)(id, SEL))objc_msgSend)(self, ctSel);
+        if (ct != 0 && ct != 2) return; // Never alter virus (1,3,4) or pellet (5) colors!
     }
     NSString *assocSid = objc_getAssociatedObject(self, "agar_cell_skin_id");
     if (!assocSid.length) {
@@ -2218,18 +2289,12 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     }
     if (!skinsView) return;
 
-    Ivar tblIvar = class_getInstanceVariable([skinsView class], "_table");
-    id table = tblIvar ? object_getIvar(skinsView, tblIvar) : nil;
-    float maxOffset = 22000.0f;
-    SEL limitSel = NSSelectorFromString(@"getScrollLimit");
-    if (table && [table respondsToSelector:limitSel]) {
-        CGPoint lim = ((CGPoint (*)(id, SEL))objc_msgSend)(table, limitSel);
-        if (fabsf((float)lim.y) > 50.0f) maxOffset = fabsf((float)lim.y);
-    }
-    float targetOff = slider.value * maxOffset;
+    // MenuShopSkinsView::setTableOffset: forwards directly to MCScrollView::jumpTo:(float),
+    // which expects a normalized percentage in [0.0f .. 1.0f] (not pixel coordinates!).
+    float targetPct = fminf(1.0f, fmaxf(0.0f, slider.value));
     SEL setOffSel = NSSelectorFromString(@"setTableOffset:");
     if ([skinsView respondsToSelector:setOffSel]) {
-        ((void (*)(id, SEL, float))objc_msgSend)(skinsView, setOffSel, targetOff);
+        ((void (*)(id, SEL, float))objc_msgSend)(skinsView, setOffSel, targetPct);
     }
 }
 

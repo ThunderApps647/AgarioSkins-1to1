@@ -894,29 +894,53 @@ def _emoji_glyph_for_id(eid: str) -> tuple[str, tuple[int, int, int]]:
 
 def _render_emoji_set(stem: str, app_dir: Path) -> int:
     from PIL import Image, ImageDraw, ImageFont
-    variants = (("", 128), ("-hd", 256), ("-ipad", 256), ("-ipadhd", 512))
+    official_emojis_cache = Path(r"c:\Users\Hudson\Downloads\io game recovery\official_emojis_cache")
+    variants = (("", 144), ("-hd", 288), ("-ipad", 288), ("-ipadhd", 576))
+    written = 0
+
+    # 1. Prefer real cached official PNGs if present in official_emojis_cache
+    cached_base = None
+    for cand in (f"{stem}-ipadhd.png", f"{stem}-hd.png", f"{stem}.png"):
+        p = official_emojis_cache / cand
+        if p.is_file():
+            cached_base = p
+            break
+
+    if cached_base is not None:
+        with Image.open(cached_base) as src_im:
+            base = src_im.convert("RGBA")
+        for suf, sz in variants:
+            exact = official_emojis_cache / f"{stem}{suf}.png"
+            dst = app_dir / f"{stem}{suf}.png"
+            if dst.exists():
+                continue
+            if exact.is_file():
+                shutil.copy2(exact, dst)
+            else:
+                scaled = base if base.size == (sz, sz) else base.resize((sz, sz), Image.Resampling.LANCZOS)
+                scaled.save(dst, "PNG")
+            written += 1
+        return written
+
+    # 2. Full-bleed color-emoji fallback when CDN artwork is not present in original_ipa
     glyph, accent = _emoji_glyph_for_id(stem)
     font_path = r"C:\Windows\Fonts\seguiemj.ttf"
     has_font = os.path.isfile(font_path)
-    written = 0
-    # Render once at 512x512 then downsample cleanly per scale
-    base = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    base = Image.new("RGBA", (576, 576), (accent[0], accent[1], accent[2], 255))
     d = ImageDraw.Draw(base)
-    d.ellipse((14, 14, 498, 498), fill=(255, 255, 255, 245), outline=(accent[0], accent[1], accent[2], 255), width=20)
-    d.ellipse((34, 34, 478, 478), fill=(accent[0], accent[1], accent[2], 45))
     if has_font:
         try:
-            fnt = ImageFont.truetype(font_path, 300)
-            d.text((256, 256), glyph, font=fnt, anchor="mm", embedded_color=True)
+            fnt = ImageFont.truetype(font_path, 430)
+            d.text((288, 294), glyph, font=fnt, anchor="mm", embedded_color=True)
         except Exception:
-            d.ellipse((136, 156, 196, 236), fill=(35, 40, 55, 255))
-            d.ellipse((316, 156, 376, 236), fill=(35, 40, 55, 255))
-            d.arc((136, 196, 376, 376), start=15, end=165, fill=(35, 40, 55, 255), width=24)
+            d.ellipse((150, 175, 220, 265), fill=(35, 40, 55, 255))
+            d.ellipse((356, 175, 426, 265), fill=(35, 40, 55, 255))
+            d.arc((150, 220, 426, 420), start=15, end=165, fill=(35, 40, 55, 255), width=26)
     for suf, sz in variants:
         dst = app_dir / f"{stem}{suf}.png"
         if dst.exists():
             continue
-        scaled = base if sz == 512 else base.resize((sz, sz), Image.Resampling.LANCZOS)
+        scaled = base if sz == 576 else base.resize((sz, sz), Image.Resampling.LANCZOS)
         scaled.save(dst, "PNG")
         written += 1
     return written

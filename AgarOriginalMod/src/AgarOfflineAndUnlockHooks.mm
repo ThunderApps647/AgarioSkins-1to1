@@ -275,6 +275,25 @@ static void Agar_menuPauseLeaveOffline(id self, SEL _cmd) {
     AgarForceExitOfflineArenaToMainMenu(nil);
 }
 
+extern "C" void AgarArmPauseNoCenterFeed(void);
+static IMP gOrigMenuPauseQuitCancel = NULL;
+static IMP gOrigMenuPauseDismiss = NULL;
+static IMP gOrigMenuMainUpdateProfile = NULL;
+
+static void Agar_menuPauseQuitCancel(id self, SEL _cmd) {
+    if (gOrigMenuPauseQuitCancel) {
+        ((void (*)(id, SEL))gOrigMenuPauseQuitCancel)(self, _cmd);
+    }
+    AgarArmPauseNoCenterFeed();
+}
+
+static void Agar_menuPauseDismiss(id self, SEL _cmd) {
+    if (gOrigMenuPauseDismiss) {
+        ((void (*)(id, SEL))gOrigMenuPauseDismiss)(self, _cmd);
+    }
+    AgarArmPauseNoCenterFeed();
+}
+
 static void Agar_baseArenaLeaveArena(id self, SEL _cmd) {
     if (gOrigBaseArenaLeave) {
         ((void (*)(id, SEL))gOrigBaseArenaLeave)(self, _cmd);
@@ -303,6 +322,19 @@ static void AgarSetBoolIvar(id obj, const char *name, BOOL val) {
     *((BOOL *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(ivar))) = val;
 }
 
+static NSString *AgarLeagueNameForLevel(int level) {
+    if (level >= 80) return @"Kraken";
+    if (level >= 65) return @"Mammoth";
+    if (level >= 55) return @"Panther";
+    if (level >= 45) return @"Bear";
+    if (level >= 35) return @"Crocodile";
+    if (level >= 25) return @"Hunter";
+    if (level >= 18) return @"Fox";
+    if (level >= 12) return @"Bat";
+    if (level >= 6) return @"Wasp";
+    return @"Fly";
+}
+
 static void AgarSyncUserInfoIvars(id userInfo) {
     if (!userInfo) return;
     AgarParityConfig *cfg = [AgarParityConfig shared];
@@ -312,6 +344,12 @@ static void AgarSyncUserInfoIvars(id userInfo) {
     AgarSetIntIvar(userInfo, "_xp_in_level", (int)MAX(0, cfg.playerXP));
     AgarSetBoolIvar(userInfo, "_isNewUser", NO);
     AgarSetBoolIvar(userInfo, "_paying_user", YES);
+
+    SEL setLeagueSel = NSSelectorFromString(@"setLeagueName:");
+    if ([userInfo respondsToSelector:setLeagueSel]) {
+        std::string lg(AgarLeagueNameForLevel(targetLevel).UTF8String ?: "Fly");
+        ((void (*)(id, SEL, const std::string *))objc_msgSend)(userInfo, setLeagueSel, &lg);
+    }
 }
 
 extern "C" void AgarApplyLiveCppConfig(void);
@@ -420,6 +458,18 @@ extern "C" void AgarKickMenuMainVisibleObj(id mm) {
     SEL updProfileSel = NSSelectorFromString(@"updateProfileInfo");
     if ([mm respondsToSelector:updProfileSel]) {
         ((void (*)(id, SEL))objc_msgSend)(mm, updProfileSel);
+    }
+    if (view) {
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_leagueBadgeRootNode"));
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_xpBarFill"));
+        SEL setupBadgeSel = NSSelectorFromString(@"setupProfileLeagueBadge");
+        if ([view respondsToSelector:setupBadgeSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(view, setupBadgeSel);
+        }
+        SEL setXpSel = NSSelectorFromString(@"setProfileXPAnimated:");
+        if ([view respondsToSelector:setXpSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(view, setXpSel, NO);
+        }
     }
     SEL updBoostSel = NSSelectorFromString(@"updateBoostButtons");
     if ([mm respondsToSelector:updBoostSel]) {
@@ -664,6 +714,26 @@ static int Agar_menuMainPreGameLevel(id self, SEL _cmd) {
 static int Agar_menuMainPreGameXP(id self, SEL _cmd) {
     (void)self; (void)_cmd;
     return (int)MAX(0, [AgarParityConfig shared].playerXP);
+}
+
+static void Agar_menuMainUpdateProfileInfo(id self, SEL _cmd) {
+    AgarSyncUserInfoFromApp();
+    if (gOrigMenuMainUpdateProfile) {
+        ((void (*)(id, SEL))gOrigMenuMainUpdateProfile)(self, _cmd);
+    }
+    id view = AgarSafeObjectIvar(self, "_menuMainView");
+    if (view) {
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_leagueBadgeRootNode"));
+        AgarForceNodeVisible(AgarSafeObjectIvar(view, "_xpBarFill"));
+        SEL setupBadgeSel = NSSelectorFromString(@"setupProfileLeagueBadge");
+        if ([view respondsToSelector:setupBadgeSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(view, setupBadgeSel);
+        }
+        SEL setXpSel = NSSelectorFromString(@"setProfileXPAnimated:");
+        if ([view respondsToSelector:setXpSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(view, setXpSel, NO);
+        }
+    }
 }
 
 // MARK: - UserInfo Level / FTUE / Boosts & UserSettings offline hooks
@@ -1166,6 +1236,7 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayBurst"), (IMP)Agar_alwaysYES, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"getPreGameLevel"), (IMP)Agar_menuMainPreGameLevel, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"getPreGameXP"), (IMP)Agar_menuMainPreGameXP, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateProfileInfo"), (IMP)Agar_menuMainUpdateProfileInfo, &gOrigMenuMainUpdateProfile);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateNewsfeedButton"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateFriendsOnlineCounter"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSkinEditorSpeechBubble"), (IMP)Agar_noopVoid, NULL);
@@ -1288,6 +1359,8 @@ void AgarInstallOfflineAndUnlockHooks(void) {
     if (pauseCls) {
         AgarSwizzleInstance(pauseCls, NSSelectorFromString(@"leaveLobbyOrMatch"), (IMP)Agar_menuPauseLeaveLobby, &gOrigMenuPauseLeaveLobby);
         AgarSwizzleInstance(pauseCls, NSSelectorFromString(@"leaveOfflineMode"), (IMP)Agar_menuPauseLeaveOffline, &gOrigMenuPauseLeaveOffline);
+        AgarSwizzleInstance(pauseCls, NSSelectorFromString(@"quitCancelButtonCallback"), (IMP)Agar_menuPauseQuitCancel, &gOrigMenuPauseQuitCancel);
+        AgarSwizzleInstance(pauseCls, NSSelectorFromString(@"dismissPopupCallback"), (IMP)Agar_menuPauseDismiss, &gOrigMenuPauseDismiss);
     }
 
     Class baseArenaCls = NSClassFromString(@"BaseArenaState");
