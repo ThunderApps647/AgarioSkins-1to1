@@ -121,7 +121,7 @@ def _patch_bytes(data: bytearray, off: int, expected: bytes, replacement: bytes,
 
 
 def patch_offline_binary_guards(binary_path: Path) -> None:
-    """Patch offline guards, asset cache lookup, macro queue trampolines, and setTexture nil guard."""
+    """Patch offline guards, asset cache lookup, macro queue trampolines, joystick center-feed, and setTexture nil guard."""
     data = bytearray(binary_path.read_bytes())
 
     _patch_bytes(
@@ -149,12 +149,12 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         "CacheManager::getCachedAsset (0x1877d4) -> return hit stub",
     )
 
-    # 2. Dead body of 0x1877D4 (0x1877E0..0x187858): 3 trampolines (original code cave check)
+    # 2. Dead body of 0x1877D4 (0x1877E0..0x1878F0): 5 trampolines (cap=100 macro queue, nil guard, joystick mag, center-feed)
     cave_trampoline_a = (
         struct.pack(
             "<IIIII",
             0x39414408,  # ldrb w8, [x0, #0x51]
-            0x7100791F,  # cmp w8, #30
+            0x7101911F,  # cmp w8, #100 (0x64)
             0x54000042,  # b.hs +8 (0x1001877f0)
             0x11000508,  # add w8, w8, #1
             0x39014408,  # strb w8, [x0, #0x51]
@@ -162,7 +162,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         + _encode_b(0x1001877F4, 0x100049640)
     )
     expected_orig_a = struct.pack("<IIIIII", 0xA9087BFD, 0x910203FD, 0xAA0803F3, 0x39405C28, 0x13001D09, 0xF940042A)
-    _patch_bytes(data, 0x1877E0, expected_orig_a, cave_trampoline_a, "Trampoline A (0x1877e0) macro shot queue counter (cap=30)")
+    _patch_bytes(data, 0x1877E0, expected_orig_a, cave_trampoline_a, "Trampoline A (0x1877e0) macro shot queue counter (cap=100)")
 
     _patch_bytes(
         data,
@@ -227,6 +227,96 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         "setTexture (0x36f69c) -> Trampoline C",
     )
 
+    # Trampoline D (0x187860..0x18787c): preserve joystick magnitude <= 1.0 in OfflineModeManagerPImpl::setDirection
+    cave_trampoline_d = (
+        struct.pack(
+            "<IIIIII",
+            0x1F020C41,  # fmadd s1, s2, s2, s3
+            0x1E21C024,  # fsqrt s4, s1
+            0x1E2E1005,  # fmov s5, #1.0
+            0x1E254884,  # fmax s4, s4, s5
+            0x1E241841,  # fdiv s1, s2, s4
+            0x1E241800,  # fdiv s0, s0, s4
+        )
+        + _encode_b(0x100187878, 0x100048F54)
+    )
+    expected_orig_d = struct.pack("<IIIIIII", 0x910063E3, 0x910003E4, 0xAA1403E0, 0xAA1503E1, 0x94000182, 0xA942A009, 0xA9002269)
+    _patch_bytes(data, 0x187860, expected_orig_d, cave_trampoline_d, "Trampoline D (0x187860) inward joystick magnitude")
+
+    _patch_bytes(
+        data,
+        0x48F44,
+        struct.pack("<I", 0x1F020C41),  # fmadd s1, s2, s2, s3
+        _encode_b(0x100048F44, 0x100187860),
+        "setDirection (0x48f44) -> Trampoline D",
+    )
+
+    # Stop raw inputDirection from overwriting per-cell cursor-aimed facing vector [cell+0x1c]
+    _patch_bytes(
+        data,
+        0x48FBC,
+        struct.pack("<I", 0x2D038141),  # stp s1, s0, [x10, #0x1c]
+        struct.pack("<I", 0xD503201F),  # nop
+        "setDirection (0x48fbc) nop raw facing overwrite",
+    )
+
+    # Trampoline E (0x187880..0x1878f0): aim [cell+0x1c] to per-cell move vector, or centerOfMass when stopped & split
+    cave_trampoline_e = (
+        struct.pack(
+            "<IIIIIIIIIIIII",
+            0xFC024100,  # stur d0, [x8, #0x24]
+            0x5E0C0401,  # mov s1, v0.s[1]
+            0x1E210821,  # fmul s1, s1, s1
+            0x1F000401,  # fmadd s1, s0, s0, s1
+            0x52824DE9,  # mov w9, #0x126f
+            0x72A75069,  # movk w9, #0x3a83, lsl #16
+            0x1E270122,  # fmov s2, w9
+            0x1E222020,  # fcmp s1, s2
+            0x540000C4,  # b.mi +0x18 (0x1001878b8)
+            0x1E21C021,  # fsqrt s1, s1
+            0x0E040421,  # dup v1.2s, v1.s[0]
+            0x2E21FC00,  # fdiv v0.2s, v0.2s, v1.2s
+            0xFC01C100,  # stur d0, [x8, #0x1c]
+        )
+        + _encode_b(0x1001878B4, 0x10004FFD0)
+        + struct.pack(
+            "<IIIIIIIIIIIII",
+            0xFD402660,  # ldr d0, [x19, #0x48]
+            0xFD400901,  # ldr d1, [x8, #0x10]
+            0x0EA1D400,  # fsub v0.2s, v0.2s, v1.2s
+            0x5E0C0401,  # mov s1, v0.s[1]
+            0x1E210821,  # fmul s1, s1, s1
+            0x1F000401,  # fmadd s1, s0, s0, s1
+            0x1E221002,  # fmov s2, #4.0
+            0x1E222020,  # fcmp s1, s2
+            0x540000A4,  # b.mi +0x14 (0x1001878ec)
+            0x1E21C021,  # fsqrt s1, s1
+            0x0E040421,  # dup v1.2s, v1.s[0]
+            0x2E21FC00,  # fdiv v0.2s, v0.2s, v1.2s
+            0xFC01C100,  # stur d0, [x8, #0x1c]
+        )
+        + _encode_b(0x1001878EC, 0x10004FFD0)
+    )
+    expected_orig_e = struct.pack(
+        "<IIIIIIIIIIIIIIIIIIIIIIIIIIII",
+        0xB40008E8, 0x91002108, 0xC85F7D09, 0x91000529,
+        0xC80A7D09, 0x35FFFFAA, 0x14000041, 0xD0017FC8,
+        0xF9439900, 0x94837970, 0x94804237, 0xAA0003F5,
+        0xAA1403E0, 0x940000C1, 0xAA0003E1, 0x910003E0,
+        0x97F9F21A, 0x910063E0, 0x910003E1, 0xD10087A4,
+        0xD2800002, 0x52800263, 0x947F2117, 0x9100C3E8,
+        0xD10087A0, 0x910063E1, 0x940000C8, 0x3DC00FE0,
+    )
+    _patch_bytes(data, 0x187880, expected_orig_e, cave_trampoline_e, "Trampoline E (0x187880) center-feed & per-cell aim")
+
+    _patch_bytes(
+        data,
+        0x4FFCC,
+        struct.pack("<I", 0xFC024100),  # stur d0, [x8, #0x24]
+        _encode_b(0x10004FFCC, 0x100187880),
+        "move_entity_part2 (0x4ffcc) -> Trampoline E",
+    )
+
     binary_path.write_bytes(data)
 
 
@@ -287,10 +377,33 @@ def patch_offline_configs(app_dir: Path) -> None:
                     v["_value"] = 0.99998
                 elif k == "baseRadiusForAdaptedDecay":
                     v["_value"] = 10000
+                elif k == "maxCellRadius":
+                    v["_value"] = 3000
                 elif k == "maxBotsInArena":
-                    v["_value"] = 45
+                    v["_value"] = 60
                 elif k == "startingPopulationSize":
+                    v["_value"] = 30
+                elif k == "botMaxSplit":
+                    v["_value"] = 16
+                elif k == "minSizeViewportForBots":
+                    v["_value"] = 1200
+                elif k == "maxSizeViewportForBots":
+                    v["_value"] = 3500
+                elif k == "botUpdateRateInMillis":
                     v["_value"] = 25
+                elif k == "botUpdateSkipRate":
+                    v["_value"] = 1
+                elif k == "startingPopulationType":
+                    v["_value"] = "predator"
+                elif k in ("timeToDeployBlinderBots", "timeToSpawnBots"):
+                    v["_value"] = 15
+
+    pro_weights = {
+        "predator": (7, "predator"),
+        "blinder": (3, "predator"),
+        "gardener": (2, "predator"),
+        "normal": (1, "predator"),
+    }
 
     def _patch_off_bots_list(entries: list) -> None:
         for entry in entries:
@@ -299,6 +412,43 @@ def patch_offline_configs(app_dir: Path) -> None:
             adv = entry.get("advantage")
             if isinstance(adv, dict) and "_value" in adv:
                 adv["_value"] = 1
+            bt = str(entry.get("botType", {}).get("_value", ""))
+            dw = entry.get("distWeight")
+            ra = entry.get("respawnAs")
+            w, resp = pro_weights.get(bt, (0, bt or "predator"))
+            if isinstance(dw, dict) and "_value" in dw:
+                dw["_value"] = w
+            if isinstance(ra, dict) and "_value" in ra and resp:
+                ra["_value"] = resp
+
+    def _build_all_free_emojis(gc: dict | None) -> list:
+        vp_map = {}
+        if gc and isinstance(gc.get("Visual - Products"), list):
+            for row in gc["Visual - Products"]:
+                pid = str(row.get("productId", {}).get("_value", ""))
+                vs = str(row.get("visualSource", {}).get("_value", ""))
+                if pid and vs:
+                    vp_map[pid] = vs
+        out = [
+            {"id": {"_value": "emoji_default", "_type": 0}, "order": {"_value": 0, "_type": 1}, "visualSource": {"_value": "emoji_flash_tongue.png", "_type": 0}},
+            {"id": {"_value": "emoji_scared", "_type": 0}, "order": {"_value": 10, "_type": 1}, "visualSource": {"_value": "emoji_scared.png", "_type": 0}},
+        ]
+        seen = {"emoji_default", "emoji_scared"}
+        shop_emojis = gc.get("Shop - Emojis", []) if gc else []
+        order = 20
+        for row in shop_emojis:
+            eid = str(row.get("id", {}).get("_value", ""))
+            if not eid or eid in seen:
+                continue
+            seen.add(eid)
+            vs = vp_map.get(eid, f"{eid}.png")
+            out.append({
+                "id": {"_value": eid, "_type": 0},
+                "order": {"_value": order, "_type": 1},
+                "visualSource": {"_value": vs, "_type": 0},
+            })
+            order += 10
+        return out
 
     slice_settings = app_dir / "Slice_Offline Mode - Settings.plist"
     if slice_settings.exists():
@@ -351,6 +501,14 @@ def patch_offline_configs(app_dir: Path) -> None:
         ftue = gc.get("Default Settings - FTUE")
         if isinstance(ftue, list):
             _patch_ftue_entries(ftue)
+        all_free_emojis = _build_all_free_emojis(gc)
+        if len(all_free_emojis) > 2:
+            gc["Gameplay - Free Emojis"] = all_free_emojis
+            fe_slice = app_dir / "Slice_Gameplay - Free Emojis.plist"
+            if fe_slice.exists():
+                with fe_slice.open("wb") as f:
+                    plistlib.dump(_sanitize_for_plist(all_free_emojis), f, fmt=plistlib.FMT_BINARY)
+            print(f"[config] Unlocked {len(all_free_emojis)} emotes in Gameplay - Free Emojis")
         game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         gc_plist = app_dir / "GameConfiguration.plist"
         with gc_plist.open("wb") as f:
@@ -376,9 +534,268 @@ def patch_offline_configs(app_dir: Path) -> None:
             print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, baseRadius=59.16, shootCooldown=1)")
 
 
+def _parse_cell_color_rgb(raw: str) -> int | None:
+    s = (raw or "").strip()
+    if s.startswith("0x") or s.startswith("0X"):
+        s = s[2:]
+    if len(s) == 8:
+        try:
+            v = int(s, 16)
+            rgb = (v >> 8) & 0xFFFFFF
+            if rgb != 0 and rgb != 0xFFFFFF and rgb != 0xF5F5F5:
+                return rgb
+        except ValueError:
+            pass
+    elif len(s) == 6:
+        try:
+            rgb = int(s, 16) & 0xFFFFFF
+            if rgb != 0 and rgb != 0xFFFFFF and rgb != 0xF5F5F5:
+                return rgb
+        except ValueError:
+            pass
+    return None
+
+
+def _compute_skin_border_rgb(img_path: Path) -> int:
+    try:
+        from PIL import Image
+        with Image.open(img_path) as im:
+            rgba = im.convert("RGBA").resize((64, 64))
+            px = rgba.load()
+            r_sum = g_sum = b_sum = w_sum = 0.0
+            for y in range(64):
+                for x in range(64):
+                    dx = x - 31.5
+                    dy = y - 31.5
+                    d2 = dx * dx + dy * dy
+                    if d2 < 24.0 * 24.0 or d2 > 31.5 * 31.5:
+                        continue
+                    r, g, b, a = px[x, y]
+                    if a < 128:
+                        continue
+                    sat = max(r, g, b) - min(r, g, b)
+                    w = 1.0 + (sat / 64.0)
+                    r_sum += r * w
+                    g_sum += g * w
+                    b_sum += b * w
+                    w_sum += w
+            if w_sum > 0.0:
+                # Agar.io darkens cell fill slightly for border outline (~0.80x)
+                r = max(0, min(255, int((r_sum / w_sum) * 0.82)))
+                g = max(0, min(255, int((g_sum / w_sum) * 0.82)))
+                b = max(0, min(255, int((b_sum / w_sum) * 0.82)))
+                return (r << 16) | (g << 8) | b
+    except Exception:
+        pass
+    return 0x4C9AFF
+
+
+def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path) -> bool:
+    try:
+        from PIL import Image, ImageDraw
+        regions = []
+        if atlas_path.is_file():
+            lines = atlas_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            cur_name = None
+            xy = size = None
+            rot = False
+            for line in lines:
+                s = line.strip()
+                if not s:
+                    cur_name = None
+                    continue
+                if not line.startswith(" ") and not line.startswith("\t") and ":" not in s:
+                    cur_name = s
+                    xy = size = None
+                    rot = False
+                elif s.startswith("rotate:"):
+                    rot = ("true" in s.lower())
+                elif s.startswith("xy:") and cur_name:
+                    parts = [int(p.strip()) for p in s.split(":", 1)[1].split(",")]
+                    if len(parts) == 2:
+                        xy = tuple(parts)
+                elif s.startswith("size:") and cur_name:
+                    parts = [int(p.strip()) for p in s.split(":", 1)[1].split(",")]
+                    if len(parts) == 2:
+                        size = tuple(parts)
+                        if xy is not None and size[0] >= 24 and size[1] >= 24:
+                            regions.append((size[0] * size[1], cur_name, xy, size, rot))
+        with Image.open(png_path) as sheet:
+            sheet_rgba = sheet.convert("RGBA")
+            if regions:
+                # Prefer head/body/base region if named cleanly, otherwise largest region
+                def _score(item):
+                    area, name, *_ = item
+                    ln = name.lower()
+                    bonus = 3.0 if any(k in ln for k in ("head", "body", "base", "face", "skin", "core")) else 1.0
+                    return area * bonus
+                _, _, (rx, ry), (rw, rh), rrot = max(regions, key=_score)
+                cw, ch = (rh, rw) if rrot else (rw, rh)
+                crop = sheet_rgba.crop((rx, ry, min(sheet_rgba.width, rx + cw), min(sheet_rgba.height, ry + ch)))
+                if rrot:
+                    crop = crop.rotate(-90, expand=True)
+            else:
+                w, h = sheet_rgba.size
+                side = min(w, h)
+                crop = sheet_rgba.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+            canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+            bg = ImageDraw.Draw(canvas)
+            bg.ellipse((4, 4, 251, 251), fill=(26, 30, 44, 255))
+            pad = 16
+            fit_box = 256 - pad * 2
+            scale = min(fit_box / max(1, crop.width), fit_box / max(1, crop.height))
+            nw = max(1, int(crop.width * scale))
+            nh = max(1, int(crop.height * scale))
+            resized = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+            canvas.paste(resized, ((256 - nw) // 2, (256 - nh) // 2), resized)
+            mask = Image.new("L", (256, 256), 0)
+            ImageDraw.Draw(mask).ellipse((2, 2, 253, 253), fill=255)
+            out_img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+            out_img.paste(canvas, (0, 0), mask)
+            out_img.save(out_path, "PNG")
+            return True
+    except Exception:
+        return False
+
+
+def _render_fallback_skin_badge(pid: str, out_path: Path) -> None:
+    from PIL import Image, ImageDraw
+    import hashlib
+    h = hashlib.md5(pid.encode("utf-8")).digest()
+    c1 = (60 + (h[0] % 160), 60 + (h[1] % 160), 60 + (h[2] % 160), 255)
+    c2 = (max(20, c1[0] - 45), max(20, c1[1] - 45), max(20, c1[2] - 45), 255)
+    img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((4, 4, 251, 251), fill=c2)
+    d.ellipse((18, 18, 237, 237), fill=c1)
+    d.ellipse((54, 48, 202, 196), fill=(255, 255, 255, 55))
+    img.save(out_path, "PNG")
+
+
+def _emoji_glyph_for_id(eid: str) -> tuple[str, tuple[int, int, int]]:
+    s = eid.lower()
+    mapping = [
+        ("poop", ("💩", (120, 72, 32))),
+        ("clown", ("🤡", (230, 60, 80))),
+        ("tiger", ("🐯", (240, 145, 35))),
+        ("cyber", ("🤖", (40, 185, 235))),
+        ("grinch", ("😈", (65, 190, 75))),
+        ("flower", ("🌸", (240, 120, 180))),
+        ("easter", ("🐰", (180, 130, 230))),
+        ("star", ("🤩", (245, 185, 35))),
+        ("sunglass", ("😎", (45, 65, 110))),
+        ("flamingo", ("🦩", (245, 105, 165))),
+        ("dino", ("🦖", (75, 175, 75))),
+        ("who", ("🤔", (145, 125, 220))),
+        ("franky", ("🧟", (90, 170, 95))),
+        ("turkey", ("🦃", (195, 95, 45))),
+        ("santa", ("🎅", (215, 45, 45))),
+        ("celebrat", ("🥳", (245, 155, 45))),
+        ("carnival", ("🎭", (185, 75, 220))),
+        ("spring", ("🦋", (90, 195, 130))),
+        ("summer", ("☀️", (250, 185, 40))),
+        ("pet", ("🐶", (200, 140, 80))),
+        ("choco", ("🍫", (130, 75, 45))),
+        ("pirate", ("🏴", (45, 55, 75))),
+        ("matey", ("☠️", (65, 75, 95))),
+        ("alien", ("👽", (75, 210, 115))),
+        ("ghost", ("👻", (110, 135, 195))),
+        ("pumpkin", ("🎃", (235, 115, 30))),
+        ("hallow", ("🎃", (225, 95, 35))),
+        ("heart", ("😍", (235, 65, 105))),
+        ("love", ("🥰", (240, 85, 125))),
+        ("kiss", ("😘", (235, 75, 130))),
+        ("fire", ("🔥", (245, 95, 30))),
+        ("flame", ("🔥", (245, 95, 30))),
+        ("cool", ("😎", (50, 145, 235))),
+        ("cry", ("😭", (65, 150, 235))),
+        ("tear", ("😂", (65, 175, 240))),
+        ("laugh", ("🤣", (245, 180, 35))),
+        ("angry", ("😡", (225, 55, 45))),
+        ("mad", ("🤬", (215, 45, 45))),
+        ("skull", ("💀", (90, 95, 115))),
+        ("king", ("👑", (240, 185, 35))),
+        ("crown", ("👑", (240, 185, 35))),
+        ("cat", ("🐱", (235, 165, 75))),
+        ("dog", ("🐶", (195, 135, 75))),
+        ("fox", ("🦊", (235, 115, 45))),
+        ("unicorn", ("🦄", (220, 125, 245))),
+        ("panda", ("🐼", (75, 85, 105))),
+        ("dragon", ("🐉", (55, 175, 95))),
+        ("frost", ("❄️", (75, 185, 245))),
+        ("winter", ("⛄", (85, 175, 240))),
+        ("ice", ("🧊", (85, 200, 245))),
+        ("ninja", ("🥷", (55, 65, 95))),
+        ("samurai", ("👹", (205, 55, 55))),
+        ("valentine", ("💘", (240, 75, 135))),
+        ("lunar", ("🏮", (225, 55, 45))),
+        ("gold", ("🪙", (235, 185, 40))),
+        ("money", ("🤑", (55, 185, 85))),
+        ("rich", ("🤑", (55, 185, 85))),
+        ("sleep", ("😴", (95, 125, 210))),
+        ("wink", ("😉", (245, 190, 45))),
+        ("shock", ("😱", (85, 135, 235))),
+        ("scare", ("😱", (85, 135, 235))),
+        ("mind", ("🤯", (235, 95, 55))),
+        ("party", ("🎉", (215, 75, 235))),
+        ("music", ("🎵", (165, 75, 235))),
+        ("space", ("🚀", (65, 95, 210))),
+        ("moon", ("🌙", (75, 95, 175))),
+        ("robot", ("🤖", (85, 175, 215))),
+        ("bee", ("🐝", (245, 195, 35))),
+        ("frog", ("🐸", (75, 185, 75))),
+        ("monkey", ("🐵", (175, 110, 60))),
+        ("pig", ("🐷", (245, 145, 175))),
+        ("cow", ("🐮", (135, 145, 165))),
+        ("lion", ("🦁", (235, 155, 45))),
+        ("shark", ("🦈", (65, 145, 215))),
+        ("octo", ("🐙", (215, 85, 145))),
+    ]
+    for key, val in mapping:
+        if key in s:
+            return val
+    import hashlib
+    pool = ["😄", "😁", "😂", "🤩", "😜", "🥳", "🤯", "😎", "😈", "👾", "🔥", "⚡", "💎", "🌟", "👑", "🍀"]
+    h = hashlib.md5(s.encode("utf-8")).digest()
+    glyph = pool[h[0] % len(pool)]
+    color = (70 + (h[1] % 155), 70 + (h[2] % 155), 70 + (h[3] % 155))
+    return glyph, color
+
+
+def _render_emoji_set(stem: str, app_dir: Path) -> int:
+    from PIL import Image, ImageDraw, ImageFont
+    variants = (("", 128), ("-hd", 256), ("-ipad", 256), ("-ipadhd", 512))
+    glyph, accent = _emoji_glyph_for_id(stem)
+    font_path = r"C:\Windows\Fonts\seguiemj.ttf"
+    has_font = os.path.isfile(font_path)
+    written = 0
+    # Render once at 512x512 then downsample cleanly per scale
+    base = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    d = ImageDraw.Draw(base)
+    d.ellipse((14, 14, 498, 498), fill=(255, 255, 255, 245), outline=(accent[0], accent[1], accent[2], 255), width=20)
+    d.ellipse((34, 34, 478, 478), fill=(accent[0], accent[1], accent[2], 45))
+    if has_font:
+        try:
+            fnt = ImageFont.truetype(font_path, 300)
+            d.text((256, 256), glyph, font=fnt, anchor="mm", embedded_color=True)
+        except Exception:
+            d.ellipse((136, 156, 196, 236), fill=(35, 40, 55, 255))
+            d.ellipse((316, 156, 376, 236), fill=(35, 40, 55, 255))
+            d.arc((136, 196, 376, 376), start=15, end=165, fill=(35, 40, 55, 255), width=24)
+    for suf, sz in variants:
+        dst = app_dir / f"{stem}{suf}.png"
+        if dst.exists():
+            continue
+        scaled = base if sz == 512 else base.resize((sz, sz), Image.Resampling.LANCZOS)
+        scaled.save(dst, "PNG")
+        written += 1
+    return written
+
+
 def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
     repo_root = Path(__file__).resolve().parent.parent
     official_cache_dir = Path(r"c:\Users\Hudson\Downloads\io game recovery\official_skins_cache")
+    spine_cache_dir = official_cache_dir / "spine"
     orig_skins_zip = repo_root / "Build" / "orig_skins.zip"
 
     orig_zip_map: dict[int, bytes] = {}
@@ -393,10 +810,48 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                         pass
 
     bundled_map: dict[str, str] = {}
+    color_map: dict[str, int] = {}
+    spine_skin_map: dict[str, str] = {}
     copied_cache = 0
     copied_zip = 0
 
+    # Copy Spine assets first & render 256x256 circular preview PNGs for every Spine stem
+    spine_copied = 0
+    spine_previews: dict[str, str] = {}
+    if spine_cache_dir.is_dir():
+        for sf in spine_cache_dir.iterdir():
+            if not sf.is_file():
+                continue
+            if sf.suffix.lower() not in (".png", ".atlas", ".json"):
+                continue
+            if sf.name == "SkinEffects.json" and (app_dir / sf.name).exists():
+                continue
+            shutil.copy2(sf, app_dir / sf.name)
+            spine_copied += 1
+        for sf in spine_cache_dir.glob("*.png"):
+            stem = sf.stem
+            if stem in ("SkinEffects", "MysterySkins_NTF_ShineEffect"):
+                continue
+            prev_name = f"{stem}_preview.png"
+            prev_dst = app_dir / prev_name
+            if _render_spine_preview(spine_cache_dir / f"{stem}.atlas", sf, prev_dst):
+                spine_previews[stem] = prev_name
+        print(f"[spine] Bundled {spine_copied} Mystery Spine files & {len(spine_previews)} preview PNGs")
+
+    # Map productId -> spineFileName from Visual - Prod. Spine Animations
+    pid_to_spine_stem: dict[str, str] = {}
+    spine_anim_plist = app_dir / "Slice_Visual - Prod. Spine Animations.plist"
+    if spine_anim_plist.exists():
+        with spine_anim_plist.open("rb") as f:
+            anim_entries = plistlib.load(f)
+        for e in anim_entries:
+            pid = str(e.get("productId", {}).get("_value", ""))
+            sfname = str(e.get("spineFileName", {}).get("_value", ""))
+            if pid.startswith("skin_") and sfname and sfname not in ("SkinEffects", "MysterySkins_NTF_ShineEffect"):
+                pid_to_spine_stem.setdefault(pid, sfname)
+
     eq_plist = app_dir / "Slice_Gameplay - Equippable Skins.plist"
+    spine_fallback_badges = 0
     if eq_plist.exists():
         with eq_plist.open("rb") as f:
             entries = plistlib.load(f)
@@ -404,6 +859,22 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
             gid = e.get("gameplayId", {}).get("_value")
             img = str(e.get("image", {}).get("_value", ""))
             pid = str(e.get("productId", {}).get("_value", ""))
+            raw_cc = str(e.get("cellColor", {}).get("_value", ""))
+            cc_rgb = _parse_cell_color_rgb(raw_cc)
+
+            if img == "uses_spine" and pid:
+                stem = pid_to_spine_stem.get(pid, "")
+                if stem:
+                    spine_skin_map[pid] = stem
+                prev_name = spine_previews.get(stem, "")
+                if not prev_name:
+                    prev_name = f"{pid}_preview.png"
+                    _render_fallback_skin_badge(pid, app_dir / prev_name)
+                    spine_fallback_badges += 1
+                bundled_map[pid] = prev_name
+                color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(app_dir / prev_name)
+                continue
+
             if not img or not img.lower().endswith(".png") or img.startswith("grey_"):
                 continue
             dst = app_dir / img
@@ -413,11 +884,13 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 copied_cache += 1
                 if pid:
                     bundled_map[pid] = img
+                    color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
             elif gid is not None and int(gid) in orig_zip_map:
                 dst.write_bytes(orig_zip_map[int(gid)])
                 copied_zip += 1
                 if pid:
                     bundled_map[pid] = img
+                    color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
 
     free_plist = app_dir / "Slice_Gameplay - Free Skins.plist"
     if free_plist.exists():
@@ -435,62 +908,36 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 copied_cache += 1
                 if sid:
                     bundled_map[sid] = img
+                    bundled_map[f"skin_{sid}"] = img
+                    rgb = _compute_skin_border_rgb(dst)
+                    color_map[sid] = rgb
+                    color_map[f"skin_{sid}"] = rgb
 
-    map_plist = app_dir / "AgarBundledSkins.plist"
-    with map_plist.open("wb") as f:
+    with (app_dir / "AgarBundledSkins.plist").open("wb") as f:
         plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
-    print(f"[skins] Bundled {copied_cache} official cache PNGs + {copied_zip} orig_zip fallbacks -> AgarBundledSkins.plist ({len(bundled_map)} entries)")
+    with (app_dir / "AgarSkinColors.plist").open("wb") as f:
+        plistlib.dump(color_map, f, fmt=plistlib.FMT_BINARY)
+    with (app_dir / "AgarSpineSkinMap.plist").open("wb") as f:
+        plistlib.dump(spine_skin_map, f, fmt=plistlib.FMT_BINARY)
+    print(
+        f"[skins] Bundled {copied_cache} official cache PNGs + {copied_zip} orig_zip + {spine_fallback_badges} spine badges "
+        f"-> AgarBundledSkins={len(bundled_map)}, AgarSkinColors={len(color_map)}, AgarSpineSkinMap={len(spine_skin_map)}"
+    )
 
-    spine_cache_dir = official_cache_dir / "spine"
-    if spine_cache_dir.is_dir():
-        spine_copied = 0
-        for sf in spine_cache_dir.iterdir():
-            if not sf.is_file():
-                continue
-            if sf.suffix.lower() not in (".png", ".atlas", ".json"):
-                continue
-            if sf.name == "SkinEffects.json" and (app_dir / sf.name).exists():
-                continue
-            shutil.copy2(sf, app_dir / sf.name)
-            spine_copied += 1
-        print(f"[spine] Bundled {spine_copied} Mystery Spine skin files (.png/.atlas/.json)")
-
-    # Bundle multi-scale fallback emoji PNGs so every emoji sprite matches resourcePacksConfig scales cleanly
+    # Generate distinct multi-scale emoji PNGs for all missing Shop Emojis without touching originals
     vp_plist = app_dir / "Slice_Visual - Products.plist"
     if vp_plist.exists():
-        variants = ("", "-hd", "-ipad", "-ipadhd")
-        src_sets = []
-        for base in ("emoji_flash_tongue", "emoji_scared"):
-            pair = {}
-            for suf in variants:
-                p = app_dir / f"{base}{suf}.png"
-                if p.is_file():
-                    pair[suf] = p
-            if pair:
-                src_sets.append(pair)
-
-        if src_sets:
-            with vp_plist.open("rb") as f:
-                vp_entries = plistlib.load(f)
-            emoji_copied = 0
-            idx = 0
-            for e in vp_entries:
-                pid = str(e.get("productId", {}).get("_value", ""))
-                vs = str(e.get("visualSource", {}).get("_value", ""))
-                if not pid.startswith("emoji_") or not vs.lower().endswith(".png"):
-                    continue
-                stem = vs[:-4]
-                chosen = src_sets[idx % len(src_sets)]
-                for suf in variants:
-                    src = chosen.get(suf) or chosen.get("")
-                    if not src:
-                        continue
-                    dst = app_dir / f"{stem}{suf}.png"
-                    if not dst.exists():
-                        shutil.copy2(src, dst)
-                        emoji_copied += 1
-                idx += 1
-            print(f"[emojis] Bundled {emoji_copied} multi-scale fallback emoji PNGs from local sprites")
+        with vp_plist.open("rb") as f:
+            vp_entries = plistlib.load(f)
+        emoji_written = 0
+        for e in vp_entries:
+            pid = str(e.get("productId", {}).get("_value", ""))
+            vs = str(e.get("visualSource", {}).get("_value", ""))
+            if not pid.startswith("emoji_") or not vs.lower().endswith(".png"):
+                continue
+            stem = vs[:-4]
+            emoji_written += _render_emoji_set(stem, app_dir)
+        print(f"[emojis] Generated {emoji_written} distinct multi-scale emoji PNGs")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:

@@ -24,6 +24,8 @@ static NSString * const kKeyPlayerLevel     = @"agar_mod_playerLevel";
 static NSString * const kKeyMassBoostActive = @"agar_mod_massBoostActive";
 static NSString * const kKeyXpBoostActive   = @"agar_mod_xpBoostActive";
 static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
+static NSString * const kKeyOfflinePartyOn  = @"agar_mod_offlinePartyActive";
+static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
 
 @implementation AgarParityConfig
 
@@ -48,8 +50,8 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
             kKeyBotCount: @(60),
             kKeyZoomMult: @(1.0),
             kKeyMacroEnabled: @(YES),
-            kKeyMacroBurst: @(12),
-            kKeyMacroInterval: @(20),
+            kKeyMacroBurst: @(25),
+            kKeyMacroInterval: @(8),
             kKeyUnlockSkins: @(YES),
             kKeyUnlockEmojis: @(YES),
             kKeyFreeCoins: @(999999),
@@ -63,7 +65,9 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
             kKeyPlayerLevel: @(100),
             kKeyMassBoostActive: @(YES),
             kKeyXpBoostActive: @(YES),
-            kKeyPartyCode: @""
+            kKeyPartyCode: @"",
+            kKeyOfflinePartyOn: @(NO),
+            kKeyPartyBotNames: @[]
         }];
         _playerStartMass = fmin(10000.0, fmax(10.0, [ud doubleForKey:kKeyStartMass]));
         _botStartMass = fmin(10000.0, fmax(10.0, [ud doubleForKey:kKeyBotStartMass]));
@@ -72,8 +76,8 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
         _botCount = [ud integerForKey:kKeyBotCount];
         _zoomMultiplier = [ud doubleForKey:kKeyZoomMult];
         _macroEnabled = [ud boolForKey:kKeyMacroEnabled];
-        _macroBurstCount = [ud integerForKey:kKeyMacroBurst];
-        _macroIntervalMs = [ud integerForKey:kKeyMacroInterval];
+        _macroBurstCount = MAX(1, MIN(100, [ud integerForKey:kKeyMacroBurst]));
+        _macroIntervalMs = MAX(1, MIN(250, [ud integerForKey:kKeyMacroInterval]));
         _unlockAllSkins = [ud boolForKey:kKeyUnlockSkins];
         _unlockAllEmojis = [ud boolForKey:kKeyUnlockEmojis];
         _freeCoins = (NSUInteger)[ud integerForKey:kKeyFreeCoins];
@@ -88,6 +92,9 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
         _massBoostActive = [ud boolForKey:kKeyMassBoostActive];
         _xpBoostActive = [ud boolForKey:kKeyXpBoostActive];
         _partyCode = [[ud stringForKey:kKeyPartyCode] copy] ?: @"";
+        _offlinePartyActive = [ud boolForKey:kKeyOfflinePartyOn];
+        NSArray *savedPartyBots = [ud arrayForKey:kKeyPartyBotNames];
+        _partyBotNames = [savedPartyBots isKindOfClass:[NSArray class]] ? [savedPartyBots copy] : @[];
     }
     return self;
 }
@@ -117,6 +124,8 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
     [ud setBool:_massBoostActive forKey:kKeyMassBoostActive];
     [ud setBool:_xpBoostActive forKey:kKeyXpBoostActive];
     [ud setObject:_partyCode ?: @"" forKey:kKeyPartyCode];
+    [ud setBool:_offlinePartyActive forKey:kKeyOfflinePartyOn];
+    [ud setObject:_partyBotNames ?: @[] forKey:kKeyPartyBotNames];
     [ud synchronize];
 }
 
@@ -128,6 +137,33 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
 - (double)botStartRadius {
     double m = fmin(10000.0, fmax(10.0, _botStartMass));
     return sqrt(m) * 10.0;
+}
+
+- (void)addPartyBot {
+    static NSArray<NSString *> *kProNames = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        kProNames = @[@"Jumbo", @"Wun Wun", @"Sir", @"TyT", @"Goku", @"Vegeta", @"Piccolo", @"Doge", @"Sanik", @"King"];
+    });
+    NSMutableArray<NSString *> *arr = [_partyBotNames mutableCopy] ?: [NSMutableArray array];
+    if (arr.count >= 10) return;
+    NSString *base = kProNames[arr.count % kProNames.count];
+    [arr addObject:[NSString stringWithFormat:@"[PARTY] %@", base]];
+    _partyBotNames = [arr copy];
+    [self save];
+}
+
+- (void)removeLastPartyBot {
+    if (_partyBotNames.count == 0) return;
+    NSMutableArray<NSString *> *arr = [_partyBotNames mutableCopy];
+    [arr removeLastObject];
+    _partyBotNames = [arr copy];
+    [self save];
+}
+
+- (void)clearPartyBots {
+    _partyBotNames = @[];
+    [self save];
 }
 
 @end

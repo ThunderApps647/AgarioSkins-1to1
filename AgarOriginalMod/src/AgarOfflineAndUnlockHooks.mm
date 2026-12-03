@@ -1,7 +1,10 @@
 #import "AgarParityConfig.h"
 #import "AgarSwizzle.h"
 #import "AgarMacroServerClient.h"
+#import "AgarAudioEngine.h"
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#include <mach-o/dyld.h>
 #import <string>
 #import <vector>
 #import <algorithm>
@@ -183,39 +186,66 @@ static IMP gOrigOfflineOnGameOver = NULL;
 static IMP gOrigMenuPauseLeaveLobby = NULL;
 static IMP gOrigMenuPauseLeaveOffline = NULL;
 static IMP gOrigBaseArenaLeave = NULL;
+static IMP gOrigMenuRushGameOverBack = NULL;
 
-static void AgarForceExitOfflineArenaToMainMenu(id pauseSelf) {
-    if (pauseSelf && gOrigMenuPauseLeaveOffline) {
-        ((void (*)(id, SEL))gOrigMenuPauseLeaveOffline)(pauseSelf, NSSelectorFromString(@"leaveOfflineMode"));
-    } else {
-        Class mpCls = NSClassFromString(@"MenuPause");
-        if (mpCls && [mpCls instancesRespondToSelector:NSSelectorFromString(@"leaveOfflineMode")]) {
-            if (pauseSelf && [pauseSelf respondsToSelector:NSSelectorFromString(@"leaveOfflineMode")]) {
-                ((void (*)(id, SEL))objc_msgSend)(pauseSelf, NSSelectorFromString(@"leaveOfflineMode"));
+static void AgarStopOfflineModeEngine(void) {
+    @try {
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        auto getSingleton = (void *(*)(void))(uintptr_t)(0x100004620ULL + slide);
+        auto stopOffline = (void (*)(void *))(uintptr_t)(0x10003d468ULL + slide);
+        void *singleton = getSingleton();
+        if (singleton) {
+            void *mgr = *(void **)((uint8_t *)singleton + 0x48);
+            if (mgr) {
+                stopOffline(mgr);
             }
         }
+    } @catch (...) {
+    }
+}
+
+static void AgarForceExitOfflineArenaToMainMenu(id pauseSelf) {
+    AgarStopOfflineModeEngine();
+    if (pauseSelf && gOrigMenuPauseLeaveOffline) {
+        ((void (*)(id, SEL))gOrigMenuPauseLeaveOffline)(pauseSelf, NSSelectorFromString(@"leaveOfflineMode"));
+    } else if (pauseSelf && [pauseSelf respondsToSelector:NSSelectorFromString(@"leaveOfflineMode")]) {
+        ((void (*)(id, SEL))objc_msgSend)(pauseSelf, NSSelectorFromString(@"leaveOfflineMode"));
     }
     id sm = GetStateMachine();
     if (!sm) return;
+    SEL onStackSel = NSSelectorFromString(@"isStateOnStack:");
     SEL leaveTopSel = NSSelectorFromString(@"leaveApplicationStateFromTop:");
     if ([sm respondsToSelector:leaveTopSel]) {
-        ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, leaveTopSel, 45);
+        unsigned int popStates[] = {45, 116, 129, 130};
+        for (unsigned int s : popStates) {
+            BOOL onStack = ![sm respondsToSelector:onStackSel] ||
+                           ((BOOL (*)(id, SEL, unsigned int))objc_msgSend)(sm, onStackSel, s);
+            if (onStack) {
+                ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, leaveTopSel, s);
+            }
+        }
     }
     AgarDismissLoadingIfPresent(sm);
     SEL goSel = NSSelectorFromString(@"goToApplicationState:");
     if ([sm respondsToSelector:goSel]) {
         ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 1);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         id curSm = GetStateMachine();
         if (!curSm) return;
         SEL curSel = NSSelectorFromString(@"currentState");
         if ([curSm respondsToSelector:curSel]) {
             unsigned int st = ((unsigned int (*)(id, SEL))objc_msgSend)(curSm, curSel);
-            if (st == 129 || st == 45 || st == 116) {
+            if (st != 1) {
                 AgarDismissLoadingIfPresent(curSm);
                 if ([curSm respondsToSelector:goSel]) {
                     ((void (*)(id, SEL, unsigned int))objc_msgSend)(curSm, goSel, 1);
+                }
+            } else {
+                SEL instSel = NSSelectorFromString(@"instanceOfState:");
+                if ([curSm respondsToSelector:instSel]) {
+                    id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
+                    if (mm) AgarKickMenuMainVisibleObj(mm);
                 }
             }
         }
@@ -489,24 +519,31 @@ static void Agar_offlineHandleParams(id self, SEL _cmd, id dict) {
 }
 
 static void Agar_offlineOnGameOver(id self, SEL _cmd, const void *gameOverData) {
+    AgarPlaySoundFile("AGAR.IO_sfx_INGAME_gameOver.mp3", 1.0f, 1.0f);
     if (gOrigOfflineOnGameOver) {
         ((void (*)(id, SEL, const void *))gOrigOfflineOnGameOver)(self, _cmd, gameOverData);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         id sm = GetStateMachine();
         if (!sm) return;
         SEL curSel = NSSelectorFromString(@"currentState");
-        if ([sm respondsToSelector:curSel]) {
-            unsigned int curState = ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel);
-            if (curState == 129 || curState == 116) {
-                AgarDismissLoadingIfPresent(sm);
-                SEL goSel = NSSelectorFromString(@"goToApplicationState:");
-                if ([sm respondsToSelector:goSel]) {
-                    ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 1);
-                }
-            }
+        unsigned int curState = [sm respondsToSelector:curSel]
+            ? ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel)
+            : 0;
+        if (curState != 1) {
+            AgarForceExitOfflineArenaToMainMenu(nil);
         }
     });
+}
+
+static void Agar_menuRushGameOverBack(id self, SEL _cmd) {
+    if ([AgarParityConfig shared].blockRealServers) {
+        AgarForceExitOfflineArenaToMainMenu(nil);
+        return;
+    }
+    if (gOrigMenuRushGameOverBack) {
+        ((void (*)(id, SEL))gOrigMenuRushGameOverBack)(self, _cmd);
+    }
 }
 
 // MARK: - MenuMain mode unlocks & ad polling disable
@@ -628,32 +665,169 @@ static void Agar_menuXpButtonCallback(id self, SEL _cmd) {
     if (self && [self respondsToSelector:updSel]) ((void (*)(id, SEL))objc_msgSend)(self, updSel);
 }
 
-static IMP gOrigPartyCreate = NULL;
-static IMP gOrigPartyJoin = NULL;
+static IMP gOrigContentPartyCreate = NULL;
+static IMP gOrigContentPartyJoin = NULL;
+static IMP gOrigContentPartyCreatedPlay = NULL;
+static IMP gOrigContentPartyCreatedLeave = NULL;
+static IMP gOrigContentMyPartyNumCells = NULL;
+static IMP gOrigContentMyPartyCellAt = NULL;
+static IMP gOrigContentMyPartyRefreshCell = NULL;
+static IMP gOrigContentMyPartyPlay = NULL;
+static __weak id gActiveContentMyParty = nil;
 
-static void AgarEnsurePartyCodeAndConnect(BOOL forceNew) {
-    AgarParityConfig *cfg = [AgarParityConfig shared];
-    if (forceNew || cfg.partyCode.length == 0) {
-        static NSString * const alphabet = @"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        NSMutableString *code = [NSMutableString stringWithCapacity:6];
-        for (int i = 0; i < 6; i++) {
-            [code appendFormat:@"%C", [alphabet characterAtIndex:arc4random_uniform((uint32_t)alphabet.length)]];
+extern "C" void AgarSetNativePartyCode(NSString *code) {
+    @try {
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        auto getSingleton = (void *(*)(void))(uintptr_t)(0x100004620ULL + slide);
+        void *singleton = getSingleton();
+        if (!singleton) return;
+        uint8_t *partyMgr = *(uint8_t **)((uint8_t *)singleton + 8);
+        if (!partyMgr) return;
+        std::string *codeStr = (std::string *)(partyMgr + 8);
+        *codeStr = code.length ? std::string(code.UTF8String) : std::string();
+    } @catch (...) {
+    }
+}
+
+extern "C" void AgarRefreshActiveMyPartyView(void) {
+    id mp = gActiveContentMyParty;
+    if (!mp) return;
+    SEL refreshSel = NSSelectorFromString(@"refresh");
+    if ([mp respondsToSelector:refreshSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(mp, refreshSel);
+    }
+    SEL contentSel = NSSelectorFromString(@"content");
+    if ([mp respondsToSelector:contentSel]) {
+        id contentView = ((id (*)(id, SEL))objc_msgSend)(mp, contentSel);
+        SEL tvSel = NSSelectorFromString(@"tableView");
+        if (contentView && [contentView respondsToSelector:tvSel]) {
+            id tv = ((id (*)(id, SEL))objc_msgSend)(contentView, tvSel);
+            SEL reloadSel = NSSelectorFromString(@"reloadData");
+            if (tv && [tv respondsToSelector:reloadSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(tv, reloadSel);
+            }
         }
+    }
+}
+
+static id AgarActiveMenuPartyModeController(void) {
+    id sm = GetStateMachine();
+    if (!sm) return nil;
+    SEL topSel = NSSelectorFromString(@"currentStateInstance");
+    id inst = [sm respondsToSelector:topSel] ? ((id (*)(id, SEL))objc_msgSend)(sm, topSel) : nil;
+    if (inst && [inst isKindOfClass:NSClassFromString(@"MenuPartyMode")]) return inst;
+    SEL instSel = NSSelectorFromString(@"instanceOfState:");
+    if ([sm respondsToSelector:instSel]) {
+        for (unsigned int sid = 85; sid <= 105; sid++) {
+            id candidate = ((id (*)(id, SEL, unsigned int))objc_msgSend)(sm, instSel, sid);
+            if (candidate && [candidate isKindOfClass:NSClassFromString(@"MenuPartyMode")]) {
+                return candidate;
+            }
+        }
+    }
+    return nil;
+}
+
+static NSString *AgarGeneratePartyCode(void) {
+    static NSString * const alphabet = @"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    NSMutableString *code = [NSMutableString stringWithCapacity:6];
+    for (int i = 0; i < 6; i++) {
+        [code appendFormat:@"%C", [alphabet characterAtIndex:arc4random_uniform((uint32_t)alphabet.length)]];
+    }
+    return code;
+}
+
+static void Agar_contentPartyCreateCallback(id self, SEL _cmd) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers) {
+        NSString *code = AgarGeneratePartyCode();
         cfg.partyCode = code;
+        cfg.offlinePartyActive = YES;
         [cfg save];
+        AgarSetNativePartyCode(code);
+
+        id menuParty = AgarActiveMenuPartyModeController();
+        if (menuParty) {
+            SEL createdSel = NSSelectorFromString(@"partyCreated");
+            SEL addMySel = NSSelectorFromString(@"addMyParty");
+            if ([menuParty respondsToSelector:createdSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(menuParty, createdSel);
+            }
+            if ([menuParty respondsToSelector:addMySel]) {
+                ((void (*)(id, SEL))objc_msgSend)(menuParty, addMySel);
+            }
+            return;
+        }
     }
-    if (cfg.customServerEnabled) {
-        [[AgarMacroServerClient shared] connectToHost:cfg.customServerHost
-                                                 port:(uint16_t)cfg.customServerPort
-                                             nickname:cfg.playerNickname
-                                                 skin:@""];
-    }
+    if (gOrigContentPartyCreate) ((void (*)(id, SEL))gOrigContentPartyCreate)(self, _cmd);
 }
 
-static void Agar_partyModeCreate(id self, SEL _cmd) {
+static void Agar_contentPartyJoinCallback(id self, SEL _cmd) {
     AgarParityConfig *cfg = [AgarParityConfig shared];
     if (cfg.blockRealServers) {
-        AgarEnsurePartyCodeAndConnect(YES);
+        NSString *typed = nil;
+        SEL contentSel = NSSelectorFromString(@"content");
+        SEL inputBarSel = NSSelectorFromString(@"inputBar");
+        SEL textSel = NSSelectorFromString(@"getLabelText");
+        id view = [self respondsToSelector:contentSel] ? ((id (*)(id, SEL))objc_msgSend)(self, contentSel) : nil;
+        id bar = (view && [view respondsToSelector:inputBarSel]) ? ((id (*)(id, SEL))objc_msgSend)(view, inputBarSel) : nil;
+        if (bar && [bar respondsToSelector:textSel]) {
+            const std::string &s = ((const std::string &(*)(id, SEL))objc_msgSend)(bar, textSel);
+            if (!s.empty()) {
+                typed = [[NSString stringWithUTF8String:s.c_str()] uppercaseString];
+            }
+        }
+        if (typed.length != 6) {
+            typed = (cfg.partyCode.length == 6) ? cfg.partyCode : AgarGeneratePartyCode();
+        }
+        cfg.partyCode = typed;
+        cfg.offlinePartyActive = YES;
+        [cfg save];
+        AgarSetNativePartyCode(typed);
+
+        id menuParty = AgarActiveMenuPartyModeController();
+        if (menuParty) {
+            SEL joinedSel = NSSelectorFromString(@"partyJoined");
+            SEL addMySel = NSSelectorFromString(@"addMyParty");
+            if ([menuParty respondsToSelector:joinedSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(menuParty, joinedSel);
+            }
+            if ([menuParty respondsToSelector:addMySel]) {
+                ((void (*)(id, SEL))objc_msgSend)(menuParty, addMySel);
+            }
+            return;
+        }
+    }
+    if (gOrigContentPartyJoin) ((void (*)(id, SEL))gOrigContentPartyJoin)(self, _cmd);
+}
+
+static void Agar_contentPartyCreatedLeave(id self, SEL _cmd) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers) {
+        cfg.offlinePartyActive = NO;
+        [cfg save];
+        AgarSetNativePartyCode(@"");
+        id menuParty = AgarActiveMenuPartyModeController();
+        if (menuParty) {
+            SEL remSel = NSSelectorFromString(@"removeMyParty");
+            SEL modeSel = NSSelectorFromString(@"partyMode");
+            if ([menuParty respondsToSelector:remSel]) ((void (*)(id, SEL))objc_msgSend)(menuParty, remSel);
+            if ([menuParty respondsToSelector:modeSel]) ((void (*)(id, SEL))objc_msgSend)(menuParty, modeSel);
+            return;
+        }
+    }
+    if (gOrigContentPartyCreatedLeave) ((void (*)(id, SEL))gOrigContentPartyCreatedLeave)(self, _cmd);
+}
+
+static void Agar_contentPartyPlayClassic(id self, SEL _cmd) {
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers) {
+        if (cfg.customServerEnabled) {
+            [[AgarMacroServerClient shared] connectToHost:cfg.customServerHost
+                                                     port:(uint16_t)cfg.customServerPort
+                                                 nickname:cfg.playerNickname
+                                                     skin:@""];
+        }
         id sm = GetStateMachine();
         SEL playSel = NSSelectorFromString(@"playAppropriateClassicGameMode");
         if (sm && [sm respondsToSelector:playSel]) {
@@ -661,21 +835,82 @@ static void Agar_partyModeCreate(id self, SEL _cmd) {
             return;
         }
     }
-    if (gOrigPartyCreate) ((void (*)(id, SEL))gOrigPartyCreate)(self, _cmd);
+    IMP orig = [self isKindOfClass:NSClassFromString(@"ContentMyParty")] ? gOrigContentMyPartyPlay : gOrigContentPartyCreatedPlay;
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
 }
 
-static void Agar_partyModeJoin(id self, SEL _cmd) {
+static NSArray<NSString *> *AgarOfflinePartyMemberNames(void) {
     AgarParityConfig *cfg = [AgarParityConfig shared];
-    if (cfg.blockRealServers) {
-        AgarEnsurePartyCodeAndConnect(NO);
-        id sm = GetStateMachine();
-        SEL playSel = NSSelectorFromString(@"playAppropriateClassicGameMode");
-        if (sm && [sm respondsToSelector:playSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
-            return;
-        }
+    NSMutableArray<NSString *> *list = [NSMutableArray array];
+    NSString *host = cfg.playerNickname.length ? cfg.playerNickname : @"Player";
+    [list addObject:[NSString stringWithFormat:@"%@ (Host)", host]];
+    for (NSString *botName in cfg.partyBotNames) {
+        if (botName.length) [list addObject:botName];
     }
-    if (gOrigPartyJoin) ((void (*)(id, SEL))gOrigPartyJoin)(self, _cmd);
+    return list;
+}
+
+static NSUInteger Agar_contentMyPartyNumCells(id self, SEL _cmd, id tableView) {
+    gActiveContentMyParty = self;
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers && cfg.offlinePartyActive) {
+        return AgarOfflinePartyMemberNames().count;
+    }
+    return gOrigContentMyPartyNumCells
+        ? ((NSUInteger (*)(id, SEL, id))gOrigContentMyPartyNumCells)(self, _cmd, tableView)
+        : 0;
+}
+
+static id Agar_contentMyPartyCellAt(id self, SEL _cmd, id tableView, NSUInteger index, CGSize parentSize) {
+    gActiveContentMyParty = self;
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers && cfg.offlinePartyActive) {
+        id cell = nil;
+        SEL deqSel = NSSelectorFromString(@"dequeueReusableCellView");
+        if (tableView && [tableView respondsToSelector:deqSel]) {
+            cell = ((id (*)(id, SEL))objc_msgSend)(tableView, deqSel);
+        }
+        if (!cell) {
+            Class fcCls = NSClassFromString(@"FriendCellView");
+            SEL makeSel = NSSelectorFromString(@"reusableCellViewWithParentSize:");
+            if (fcCls && [fcCls respondsToSelector:makeSel]) {
+                cell = ((id (*)(Class, SEL, CGSize))objc_msgSend)(fcCls, makeSel, parentSize);
+            }
+        }
+        NSArray<NSString *> *members = AgarOfflinePartyMemberNames();
+        NSString *uname = (index < members.count) ? members[index] : @"Bot";
+        if (cell) {
+            SEL setupSel = NSSelectorFromString(@"setupWithUserPictureURL:username:index:isOnline:");
+            if ([cell respondsToSelector:setupSel]) {
+                ((void (*)(id, SEL, id, id, NSUInteger, BOOL))objc_msgSend)(cell, setupSel, @"", uname, index, YES);
+            }
+            SEL delSel = NSSelectorFromString(@"setDelegate:");
+            if ([cell respondsToSelector:delSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(cell, delSel, self);
+            }
+        }
+        return cell;
+    }
+    return gOrigContentMyPartyCellAt
+        ? ((id (*)(id, SEL, id, NSUInteger, CGSize))gOrigContentMyPartyCellAt)(self, _cmd, tableView, index, parentSize)
+        : nil;
+}
+
+static void Agar_contentMyPartyRefreshCell(id self, SEL _cmd, id tableView, id cellView, NSUInteger index) {
+    gActiveContentMyParty = self;
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    if (cfg.blockRealServers && cfg.offlinePartyActive && cellView) {
+        NSArray<NSString *> *members = AgarOfflinePartyMemberNames();
+        NSString *uname = (index < members.count) ? members[index] : @"Bot";
+        SEL setupSel = NSSelectorFromString(@"setupWithUserPictureURL:username:index:isOnline:");
+        if ([cellView respondsToSelector:setupSel]) {
+            ((void (*)(id, SEL, id, id, NSUInteger, BOOL))objc_msgSend)(cellView, setupSel, @"", uname, index, YES);
+        }
+        return;
+    }
+    if (gOrigContentMyPartyRefreshCell) {
+        ((void (*)(id, SEL, id, id, NSUInteger))gOrigContentMyPartyRefreshCell)(self, _cmd, tableView, cellView, index);
+    }
 }
 
 // MARK: - UserWallet free coins, DNA, skins, potions, boosts & emojis
@@ -826,10 +1061,37 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuShopCls, NSSelectorFromString(@"xpButtonCallback"), (IMP)Agar_menuXpButtonCallback, NULL);
     }
 
-    Class menuPartyCls = NSClassFromString(@"MenuPartyMode");
-    if (menuPartyCls) {
-        AgarSwizzleInstance(menuPartyCls, NSSelectorFromString(@"partyMode"), (IMP)Agar_partyModeCreate, &gOrigPartyCreate);
-        AgarSwizzleInstance(menuPartyCls, NSSelectorFromString(@"joinParty"), (IMP)Agar_partyModeJoin, &gOrigPartyJoin);
+    Class rushGameOverCls = NSClassFromString(@"MenuRushGameOver");
+    if (rushGameOverCls) {
+        AgarSwizzleInstance(rushGameOverCls, NSSelectorFromString(@"backButtonCallback"), (IMP)Agar_menuRushGameOverBack, &gOrigMenuRushGameOverBack);
+    }
+
+    Class contentPartyModeCls = NSClassFromString(@"ContentPartyMode");
+    if (contentPartyModeCls) {
+        AgarSwizzleInstance(contentPartyModeCls, NSSelectorFromString(@"createPartyButtonCallback"), (IMP)Agar_contentPartyCreateCallback, &gOrigContentPartyCreate);
+    }
+
+    Class contentPartyJoinCls = NSClassFromString(@"ContentPartyJoin");
+    if (contentPartyJoinCls) {
+        AgarSwizzleInstance(contentPartyJoinCls, NSSelectorFromString(@"joinPartyButtonCallback"), (IMP)Agar_contentPartyJoinCallback, &gOrigContentPartyJoin);
+    }
+
+    Class contentCreatedOrJoinedCls = NSClassFromString(@"ContentPartyCreatedOrJoined");
+    if (contentCreatedOrJoinedCls) {
+        AgarSwizzleInstance(contentCreatedOrJoinedCls, NSSelectorFromString(@"playClassicButtonCallback"), (IMP)Agar_contentPartyPlayClassic, &gOrigContentPartyCreatedPlay);
+        AgarSwizzleInstance(contentCreatedOrJoinedCls, NSSelectorFromString(@"leavePartyButtonCallback"), (IMP)Agar_contentPartyCreatedLeave, &gOrigContentPartyCreatedLeave);
+    }
+
+    Class contentMyPartyCls = NSClassFromString(@"ContentMyParty");
+    if (contentMyPartyCls) {
+        AgarSwizzleInstance(contentMyPartyCls, NSSelectorFromString(@"numberOfCellsInTableView:"), (IMP)Agar_contentMyPartyNumCells, &gOrigContentMyPartyNumCells);
+        AgarSwizzleInstance(contentMyPartyCls, NSSelectorFromString(@"tableView:cellViewAtIndex:parentSize:"), (IMP)Agar_contentMyPartyCellAt, &gOrigContentMyPartyCellAt);
+        AgarSwizzleInstance(contentMyPartyCls, NSSelectorFromString(@"tableView:refreshCellView:atIndex:"), (IMP)Agar_contentMyPartyRefreshCell, &gOrigContentMyPartyRefreshCell);
+        AgarSwizzleInstance(contentMyPartyCls, NSSelectorFromString(@"playClassicButtonCallback"), (IMP)Agar_contentPartyPlayClassic, &gOrigContentMyPartyPlay);
+    }
+
+    if ([AgarParityConfig shared].offlinePartyActive && [AgarParityConfig shared].partyCode.length > 0) {
+        AgarSetNativePartyCode([AgarParityConfig shared].partyCode);
     }
 
     Class emojiCls = NSClassFromString(@"EmojiWidget");

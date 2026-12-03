@@ -32,10 +32,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL massBoostActive;
 @property (nonatomic, assign) BOOL xpBoostActive;
 @property (nonatomic, copy) NSString *partyCode;
+@property (nonatomic, assign) BOOL offlinePartyActive;
+@property (nonatomic, copy) NSArray<NSString *> *partyBotNames;
 
 - (void)save;
 - (double)playerStartRadius;
 - (double)botStartRadius;
+- (void)addPartyBot;
+- (void)removeLastPartyBot;
+- (void)clearPartyBots;
 
 @end
 

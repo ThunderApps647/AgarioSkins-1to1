@@ -21,8 +21,10 @@ xcrun --sdk iphoneos clang++ \
   -framework CoreGraphics \
   -framework QuartzCore \
   -framework Network \
+  -framework AVFoundation \
   -O2 -Wall -Wextra \
   "$SRC_DIR/AgarParityConfig.mm" \
+  "$SRC_DIR/AgarAudioEngine.mm" \
   "$SRC_DIR/AgarMacroServerClient.mm" \
   "$SRC_DIR/AgarOfflineAndUnlockHooks.mm" \
   "$SRC_DIR/AgarGameplayAndModMenu.mm" \
