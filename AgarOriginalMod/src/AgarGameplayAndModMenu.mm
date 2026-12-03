@@ -1618,7 +1618,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 
     AgarParityConfig *cfg = AgarParityConfig.shared;
     CGFloat y = 0.0;
-    __weak typeof(self) weakSelf = self;
+    __weak AgarModMenuController *weakSelf = self;
 
     if (page == 2) {
         UILabel *l5 = nil, *l6 = nil;
@@ -1980,90 +1980,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     }
 }
 
-static id AgarPanelIvarObj(id obj, const char *name) {
-    if (!obj || !name) return nil;
-    Ivar iv = class_getInstanceVariable([obj class], name);
-    return iv ? object_getIvar(obj, iv) : nil;
-}
-
-static BOOL AgarNodeVisibleFlag(id node) {
-    if (!node) return NO;
-    SEL isVisSel = NSSelectorFromString(@"visible");
-    if ([node respondsToSelector:isVisSel]) {
-        return ((BOOL (*)(id, SEL))objc_msgSend)(node, isVisSel);
-    }
-    return NO;
-}
-
 - (void)refreshServerStatus {
-    id sm = [self currentGameStateMachine];
-    if (sm) {
-        SEL curSel = NSSelectorFromString(@"currentState");
-        SEL topSel = NSSelectorFromString(@"currentStateInstance");
-        unsigned int curId = [sm respondsToSelector:curSel] ? ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel) : 0;
-        id inst = [sm respondsToSelector:topSel] ? ((id (*)(id, SEL))objc_msgSend)(sm, topSel) : nil;
-        NSString *clsName = inst ? NSStringFromClass([inst class]) : @"none";
-
-        NSString *extra = @"";
-        if (curId == 1 && inst) {
-            id mv = AgarPanelIvarObj(inst, "_menuMainView");
-            id mmNode = AgarPanelIvarObj(mv, "_menuMain");
-            id inpNode = AgarPanelIvarObj(mv, "_inputBox");
-            id mgr = (mv && [mv respondsToSelector:NSSelectorFromString(@"userObject")])
-                ? ((id (*)(id, SEL))objc_msgSend)(mv, NSSelectorFromString(@"userObject")) : nil;
-            NSString *seq = (mgr && [mgr respondsToSelector:NSSelectorFromString(@"runningSequenceName")])
-                ? ((id (*)(id, SEL))objc_msgSend)(mgr, NSSelectorFromString(@"runningSequenceName")) : @"nil";
-            NSUInteger chCount = (mmNode && [mmNode respondsToSelector:NSSelectorFromString(@"children")])
-                ? [((id (*)(id, SEL))objc_msgSend)(mmNode, NSSelectorFromString(@"children")) count] : 0;
-            extra = [NSString stringWithFormat:@"\nviewVis=%d menuVis=%d(%lu) inVis=%d seq=%@",
-                     AgarNodeVisibleFlag(mv), AgarNodeVisibleFlag(mmNode), (unsigned long)chCount,
-                     AgarNodeVisibleFlag(inpNode), seq ?: @"nil"];
-        }
-        NSString *uiSummary = @"";
-        UIWindow *win = [self activeKeyWindow];
-        UIView *rootV = win.rootViewController.view;
-        if ([win.rootViewController isKindOfClass:[UINavigationController class]]) {
-            UIViewController *topVC = ((UINavigationController *)win.rootViewController).topViewController;
-            if (topVC) rootV = topVC.view;
-        }
-        if (rootV) {
-            NSMutableArray<NSString *> *parts = [NSMutableArray array];
-            for (UIView *sub in rootV.subviews) {
-                if (sub == self.floatingButton || sub == self.panelView) continue;
-                if (!sub.hidden && sub.alpha > 0.01) {
-                    [parts addObject:[NSString stringWithFormat:@"%@(%.0fx%.0f)",
-                                      NSStringFromClass([sub class]), sub.frame.size.width, sub.frame.size.height]];
-                }
-            }
-            uiSummary = [NSString stringWithFormat:@"\nUI: %@", parts.count ? [parts componentsJoinedByString:@", "] : @"empty"];
-        }
-
-        NSString *ccSummary = @"";
-        id dir = AgarGetCCDirector();
-        id scene = (dir && [dir respondsToSelector:NSSelectorFromString(@"runningScene")])
-            ? ((id (*)(id, SEL))objc_msgSend)(dir, NSSelectorFromString(@"runningScene")) : nil;
-        if (scene) {
-            NSMutableArray<NSString *> *ccParts = [NSMutableArray array];
-            SEL chSel = NSSelectorFromString(@"children");
-            SEL zSel = NSSelectorFromString(@"zOrder");
-            NSArray *topCh = [scene respondsToSelector:chSel] ? ((id (*)(id, SEL))objc_msgSend)(scene, chSel) : nil;
-            for (id n in topCh) {
-                if (!AgarNodeVisibleFlag(n)) continue;
-                NSInteger z = [n respondsToSelector:zSel] ? ((NSInteger (*)(id, SEL))objc_msgSend)(n, zSel) : 0;
-                [ccParts addObject:[NSString stringWithFormat:@"%@(z%ld)", NSStringFromClass([n class]), (long)z]];
-                NSArray *subCh = [n respondsToSelector:chSel] ? ((id (*)(id, SEL))objc_msgSend)(n, chSel) : nil;
-                for (id s in subCh) {
-                    if (!AgarNodeVisibleFlag(s)) continue;
-                    NSInteger sz = [s respondsToSelector:zSel] ? ((NSInteger (*)(id, SEL))objc_msgSend)(s, zSel) : 0;
-                    [ccParts addObject:[NSString stringWithFormat:@" >%@(z%ld)", NSStringFromClass([s class]), (long)sz]];
-                    if (ccParts.count >= 10) break;
-                }
-                if (ccParts.count >= 10) break;
-            }
-            ccSummary = [NSString stringWithFormat:@"\nCC: %@", ccParts.count ? [ccParts componentsJoinedByString:@" "] : @"none"];
-        }
-    }
-
     AgarMacroServerClient *c = AgarMacroServerClient.shared;
     self.serverStatusLabel.text = [NSString stringWithFormat:@"%@\nPing: %.0f ms | Mass: %.0f (%ld)",
                                    c.statusText ?: @"Offline",
