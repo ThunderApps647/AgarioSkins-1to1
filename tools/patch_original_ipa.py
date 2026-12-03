@@ -402,6 +402,29 @@ def patch_offline_configs(app_dir: Path) -> None:
                     v["_value"] = 999999
                 elif k == "isOfflineAvailable":
                     v["_value"] = "YES"
+                elif k == "spawnFeatureTokens":
+                    inner = v.get("_value")
+                    if isinstance(inner, dict):
+                        for sk in ("A", "B", "Control", "default"):
+                            if sk in inner:
+                                inner[sk] = "YES"
+                    else:
+                        v["_value"] = "YES"
+
+    def _patch_token_periods(entries: list) -> None:
+        if not isinstance(entries, list) or not entries:
+            return
+        for row in entries:
+            if not isinstance(row, dict):
+                continue
+            rid = str(row.get("id", {}).get("_value", ""))
+            if rid == "default" or row is entries[-1]:
+                if isinstance(row.get("startsAt"), dict):
+                    row["startsAt"]["_value"] = "2020-01-01T00:00:00Z"
+                if isinstance(row.get("endsAt"), dict):
+                    row["endsAt"]["_value"] = "2099-12-31T23:59:59Z"
+                if isinstance(row.get("multiplier"), dict) and not row["multiplier"].get("_value"):
+                    row["multiplier"]["_value"] = 1
                 elif k == "botRelativeSizeAdvantage":
                     v["_value"] = 1.0
                 elif k == "maxDecayRateForPlayer":
@@ -522,6 +545,17 @@ def patch_offline_configs(app_dir: Path) -> None:
                 plistlib.dump(ftue_entries, f)
             print("[config] Patched Slice_Default Settings - FTUE.plist")
 
+    for tp_name in ("Slice_Adventure - Token Periods.plist", "Slice_Seasons - Token Periods.plist"):
+        tp_path = app_dir / tp_name
+        if tp_path.exists():
+            with tp_path.open("rb") as f:
+                tp_entries = plistlib.load(f)
+            if isinstance(tp_entries, list):
+                _patch_token_periods(tp_entries)
+                with tp_path.open("wb") as f:
+                    plistlib.dump(_sanitize_for_plist(tp_entries), f, fmt=plistlib.FMT_BINARY)
+                print(f"[config] Activated token periods in {tp_name}")
+
     game_cfg = app_dir / "GameConfiguration.json"
     if game_cfg.exists():
         data = json.loads(game_cfg.read_text(encoding="utf-8"))
@@ -536,6 +570,10 @@ def patch_offline_configs(app_dir: Path) -> None:
             off = gc.get(skey)
             if isinstance(off, list):
                 _patch_off_settings_list(off)
+        for tp_key in ("Adventure - Token Periods", "Seasons - Token Periods"):
+            tp_list = gc.get(tp_key)
+            if isinstance(tp_list, list):
+                _patch_token_periods(tp_list)
         for bkey in ("Offline Mode - Bots", "Off. Solo Levelling - Bots", "Off. Solo Lev. Easy - Bots"):
             bl = gc.get(bkey)
             if isinstance(bl, list):
@@ -1054,7 +1092,7 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 bundled_map[pid] = img
                 is_vet = ("veteran" in pid.lower())
                 bad_stock = cc_rgb in (None, 0x004F0F, 0x222222, 0x838383, 0x002C6C, 0x4E114E, 0x654217, 0x7C0001)
-                resolved_rgb = cc_rgb if (is_vet and cc_rgb is not None) else (_compute_skin_border_rgb(dst) if (not is_vet or bad_stock) else cc_rgb)
+                resolved_rgb = cc_rgb if (is_vet and cc_rgb is not None and not bad_stock) else _compute_skin_border_rgb(dst)
                 color_map[pid] = resolved_rgb
                 if isinstance(e.get("cellColor"), dict):
                     e["cellColor"]["_value"] = f"0x{resolved_rgb:06X}00"

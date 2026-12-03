@@ -42,7 +42,7 @@ static std::string ExtractBasename(const std::string &in) {
 
 static double MinDebounceForSound(const std::string &base) {
     if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.165;
-    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.045;
+    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.040;
     if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.045;
     if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.040;
     if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.055;
@@ -51,14 +51,13 @@ static double MinDebounceForSound(const std::string &base) {
     return 0.015;
 }
 
-static bool AgarIsSoundEffectsEnabledLocked(void) {
+static bool AgarIsSoundEffectsEnabledLocked(const std::string &base) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    // Respect explicit SFX mute preference if stored by UserSettings
-    for (NSString *k in @[@"soundEffectsEnabled", @"sfxEnabled", @"isSoundEnabled", @"soundsEnabled"]) {
-        id v = [ud objectForKey:k];
-        if (v && [v respondsToSelector:@selector(boolValue)] && ![v boolValue]) {
-            return false;
-        }
+    bool isMenu = (base.find("_MENU_") != std::string::npos);
+    NSString *key = isMenu ? @"agar_us_menuSfx" : @"agar_us_arenaSfx";
+    id saved = [ud objectForKey:key];
+    if (saved && [saved respondsToSelector:@selector(boolValue)]) {
+        return [saved boolValue];
     }
     return true;
 }
@@ -195,7 +194,7 @@ static uint32_t PlayEffectInternal(const std::string &filename, float volume, bo
     if (base.empty()) return 0;
 
     std::lock_guard<std::mutex> lock(sAudioMutex);
-    if (!AgarIsSoundEffectsEnabledLocked()) return 0;
+    if (!AgarIsSoundEffectsEnabledLocked(base)) return 0;
 
     CFTimeInterval now = CACurrentMediaTime();
     if (!loop) {

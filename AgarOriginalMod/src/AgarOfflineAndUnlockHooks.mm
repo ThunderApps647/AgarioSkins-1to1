@@ -381,6 +381,123 @@ static void AgarSyncUserInfoFromApp(void) {
     }
 }
 
+static IMP gOrigUsLoadDefaultSettings = NULL;
+static IMP gOrigUsSetShowArrow = NULL;
+static IMP gOrigUsSetShowMass = NULL;
+static IMP gOrigUsSetDirectionOnTouch = NULL;
+static IMP gOrigUsSetMenuSfx = NULL;
+static IMP gOrigUsSetArenaSfx = NULL;
+static IMP gOrigUsSetShowPlayerLevel = NULL;
+static IMP gOrigUsSetShowNicknames = NULL;
+static IMP gOrigUsSetShowSkins = NULL;
+static IMP gOrigUsSetShowEmojiWidget = NULL;
+static IMP gOrigUsSetControlType = NULL;
+static IMP gOrigUsSetDarkTheme = NULL;
+static BOOL gSuppressUsSave = NO;
+
+static void AgarSaveUserSettingBool(NSString *key, BOOL val) {
+    if (gSuppressUsSave) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:val forKey:key];
+    [ud synchronize];
+}
+
+static void AgarSaveUserSettingInt(NSString *key, int val) {
+    if (gSuppressUsSave) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setInteger:val forKey:key];
+    [ud synchronize];
+}
+
+static void AgarSeedAndApplySavedUserSettings(id us) {
+    if (!us) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (![ud boolForKey:@"agar_mod_defaults_v3"]) {
+        if ([ud objectForKey:@"agar_us_menuSfx"] == nil) [ud setBool:YES forKey:@"agar_us_menuSfx"];
+        if ([ud objectForKey:@"agar_us_arenaSfx"] == nil) [ud setBool:YES forKey:@"agar_us_arenaSfx"];
+        if ([ud objectForKey:@"agar_us_showMass"] == nil) [ud setBool:YES forKey:@"agar_us_showMass"];
+        if ([ud objectForKey:@"agar_us_showArrow"] == nil) [ud setBool:YES forKey:@"agar_us_showArrow"];
+        if ([ud objectForKey:@"agar_us_controlType"] == nil) [ud setInteger:1 forKey:@"agar_us_controlType"]; // RIGHT
+        if ([ud objectForKey:@"agar_us_directionOnTouch"] == nil) [ud setBool:YES forKey:@"agar_us_directionOnTouch"];
+        if ([ud objectForKey:@"agar_us_showPlayerLevel"] == nil) [ud setBool:YES forKey:@"agar_us_showPlayerLevel"];
+        if ([ud objectForKey:@"agar_us_showSkins"] == nil) [ud setBool:YES forKey:@"agar_us_showSkins"];
+        if ([ud objectForKey:@"agar_us_showNicknames"] == nil) [ud setBool:YES forKey:@"agar_us_showNicknames"];
+        if ([ud objectForKey:@"agar_us_showEmojiWidget"] == nil) [ud setBool:YES forKey:@"agar_us_showEmojiWidget"];
+        [ud setBool:YES forKey:@"agar_mod_defaults_v3"];
+        [ud synchronize];
+    }
+
+    gSuppressUsSave = YES;
+    @try {
+        struct BoolMap { NSString *k; NSString *sel; BOOL defVal; };
+        BoolMap bmap[] = {
+            {@"agar_us_menuSfx", @"setMenuSfx:", YES},
+            {@"agar_us_arenaSfx", @"setArenaSfx:", YES},
+            {@"agar_us_showMass", @"setShowMass:", YES},
+            {@"agar_us_showArrow", @"setShowArrow:", YES},
+            {@"agar_us_directionOnTouch", @"setDirectionOnTouch:", YES},
+            {@"agar_us_showPlayerLevel", @"setShowPlayerLevel:", YES},
+            {@"agar_us_showSkins", @"setShowSkins:", YES},
+            {@"agar_us_showNicknames", @"setShowNicknames:", YES},
+            {@"agar_us_showEmojiWidget", @"setShowEmojiWidget:", YES},
+        };
+        for (size_t i = 0; i < sizeof(bmap) / sizeof(bmap[0]); ++i) {
+            id obj = [ud objectForKey:bmap[i].k];
+            BOOL v = obj ? [ud boolForKey:bmap[i].k] : bmap[i].defVal;
+            SEL s = NSSelectorFromString(bmap[i].sel);
+            if ([us respondsToSelector:s]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(us, s, v);
+            }
+        }
+        id ctObj = [ud objectForKey:@"agar_us_controlType"];
+        int ct = ctObj ? (int)[ud integerForKey:@"agar_us_controlType"] : 1; // default RIGHT
+        SEL setCtSel = NSSelectorFromString(@"setControlType:");
+        if ([us respondsToSelector:setCtSel]) {
+            ((void (*)(id, SEL, int))objc_msgSend)(us, setCtSel, ct);
+        }
+        if ([ud objectForKey:@"agar_us_darkTheme"] != nil) {
+            BOOL dt = [ud boolForKey:@"agar_us_darkTheme"];
+            SEL setDtSel = NSSelectorFromString(@"setDarkTheme:");
+            if ([us respondsToSelector:setDtSel]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setDtSel, dt);
+            }
+        }
+    } @catch (...) {
+    }
+    gSuppressUsSave = NO;
+}
+
+#define AGAR_US_BOOL_HOOK(FN_NAME, ORIG_VAR, KEY_STR) \
+static void FN_NAME(id self, SEL _cmd, BOOL val) { \
+    if (ORIG_VAR) ((void (*)(id, SEL, BOOL))ORIG_VAR)(self, _cmd, val); \
+    AgarSaveUserSettingBool(KEY_STR, val); \
+}
+
+AGAR_US_BOOL_HOOK(Agar_usSetShowArrow, gOrigUsSetShowArrow, @"agar_us_showArrow")
+AGAR_US_BOOL_HOOK(Agar_usSetShowMass, gOrigUsSetShowMass, @"agar_us_showMass")
+AGAR_US_BOOL_HOOK(Agar_usSetDirectionOnTouch, gOrigUsSetDirectionOnTouch, @"agar_us_directionOnTouch")
+AGAR_US_BOOL_HOOK(Agar_usSetMenuSfx, gOrigUsSetMenuSfx, @"agar_us_menuSfx")
+AGAR_US_BOOL_HOOK(Agar_usSetArenaSfx, gOrigUsSetArenaSfx, @"agar_us_arenaSfx")
+AGAR_US_BOOL_HOOK(Agar_usSetShowPlayerLevel, gOrigUsSetShowPlayerLevel, @"agar_us_showPlayerLevel")
+AGAR_US_BOOL_HOOK(Agar_usSetShowNicknames, gOrigUsSetShowNicknames, @"agar_us_showNicknames")
+AGAR_US_BOOL_HOOK(Agar_usSetShowSkins, gOrigUsSetShowSkins, @"agar_us_showSkins")
+AGAR_US_BOOL_HOOK(Agar_usSetShowEmojiWidget, gOrigUsSetShowEmojiWidget, @"agar_us_showEmojiWidget")
+AGAR_US_BOOL_HOOK(Agar_usSetDarkTheme, gOrigUsSetDarkTheme, @"agar_us_darkTheme")
+
+static void Agar_usSetControlType(id self, SEL _cmd, int ct) {
+    if (gOrigUsSetControlType) ((void (*)(id, SEL, int))gOrigUsSetControlType)(self, _cmd, ct);
+    AgarSaveUserSettingInt(@"agar_us_controlType", ct);
+}
+
+static void Agar_usLoadDefaultSettings(id self, SEL _cmd, BOOL overwrite) {
+    if (gOrigUsLoadDefaultSettings) {
+        ((void (*)(id, SEL, BOOL))gOrigUsLoadDefaultSettings)(self, _cmd, overwrite);
+    }
+    if (!overwrite && [[NSUserDefaults standardUserDefaults] boolForKey:@"agar_mod_defaults_v3"]) {
+        AgarSeedAndApplySavedUserSettings(self);
+    }
+}
+
 extern "C" void AgarEnsurePostLoginServices(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -394,16 +511,7 @@ extern "C" void AgarEnsurePostLoginServices(void) {
         if (usCls && [usCls respondsToSelector:usSharedSel]) {
             id us = ((id (*)(Class, SEL))objc_msgSend)(usCls, usSharedSel);
             if (us) {
-                SEL loadDefSel = NSSelectorFromString(@"loadDefaultSettings:");
-                if ([us respondsToSelector:loadDefSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, loadDefSel, NO);
-                SEL setSkinsSel = NSSelectorFromString(@"setShowSkins:");
-                if ([us respondsToSelector:setSkinsSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setSkinsSel, YES);
-                SEL setEmojiSel = NSSelectorFromString(@"setShowEmojiWidget:");
-                if ([us respondsToSelector:setEmojiSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setEmojiSel, YES);
-                SEL setNickSel = NSSelectorFromString(@"setShowNicknames:");
-                if ([us respondsToSelector:setNickSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setNickSel, YES);
-                SEL setMassSel = NSSelectorFromString(@"setShowMass:");
-                if ([us respondsToSelector:setMassSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(us, setMassSel, YES);
+                AgarSeedAndApplySavedUserSettings(us);
             }
         }
         AgarSyncUserInfoFromApp();
@@ -749,6 +857,89 @@ static IMP gOrigUserSettingsShowSkins = NULL;
 static IMP gOrigHudSetupOffline = NULL;
 static IMP gOrigHudSetupOfflineSolo = NULL;
 
+static IMP gOrigEmojiWidgetDidLoad = NULL;
+static IMP gOrigEmojiWidgetOnToggle = NULL;
+
+static void AgarBrightenEmojiWidgetToggle(id self) {
+    if (!self) return;
+    @try {
+        // Clear emoji cooldown timers so the toggle never dims
+        Ivar reqTimeIv = class_getInstanceVariable([self class], "_displayEmojiRequestCooldownTime");
+        if (reqTimeIv) {
+            *((int32_t *)((uint8_t *)(__bridge void *)self + ivar_getOffset(reqTimeIv))) = 0;
+        }
+        Ivar visTimeIv = class_getInstanceVariable([self class], "_displayEmojiVisualCooldownTime");
+        if (visTimeIv) {
+            *((int32_t *)((uint8_t *)(__bridge void *)self + ivar_getOffset(visTimeIv))) = 0;
+        }
+        Ivar cdIv = class_getInstanceVariable([self class], "_displayEmojiRequestCooldown");
+        if (cdIv) {
+            // Cooldown::_cooldown int at +0x04 -> 0ms
+            uint8_t *cdPtr = (uint8_t *)(__bridge void *)self + ivar_getOffset(cdIv);
+            cdPtr[0] = 0;
+            *((int32_t *)(cdPtr + 4)) = 0;
+        }
+
+        Ivar selIvar = class_getInstanceVariable([self class], "_selector");
+        id selectorObj = selIvar ? object_getIvar(self, selIvar) : nil;
+        Ivar areaIvar = class_getInstanceVariable([self class], "_selectorArea");
+        id areaObj = areaIvar ? object_getIvar(self, areaIvar) : nil;
+        Ivar frameIvar = class_getInstanceVariable([self class], "_selectorFrame");
+        id frameObj = frameIvar ? object_getIvar(self, frameIvar) : nil;
+        Ivar bubbleIvar = class_getInstanceVariable([self class], "_emojiSpeechBubble");
+        id bubbleObj = bubbleIvar ? object_getIvar(self, bubbleIvar) : nil;
+
+        struct AgarCC3B { uint8_t r, g, b; };
+        AgarCC3B whiteColor = {255, 255, 255};
+        SEL childrenSel = NSSelectorFromString(@"children");
+        SEL opSel = NSSelectorFromString(@"setOpacity:");
+        SEL colSel = NSSelectorFromString(@"setColor:");
+        SEL enSel = NSSelectorFromString(@"setIsEnabled:");
+        SEL gsSel = NSSelectorFromString(@"setIsGrayscale:");
+
+        if ([self respondsToSelector:opSel]) ((void (*)(id, SEL, uint8_t))objc_msgSend)(self, opSel, 255);
+        if ([self respondsToSelector:colSel]) ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(self, colSel, whiteColor);
+
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:self];
+        NSUInteger cursor = 0;
+        while (cursor < queue.count && cursor < 64) {
+            id node = queue[cursor++];
+            if (node == selectorObj || node == areaObj || node == frameObj || node == bubbleObj) continue;
+            if (node != self) {
+                if ([node respondsToSelector:enSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(node, enSel, YES);
+                if ([node respondsToSelector:gsSel]) ((void (*)(id, SEL, BOOL))objc_msgSend)(node, gsSel, NO);
+                if ([node respondsToSelector:opSel]) ((void (*)(id, SEL, uint8_t))objc_msgSend)(node, opSel, 255);
+                if ([node respondsToSelector:colSel]) ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(node, colSel, whiteColor);
+            }
+            if ([node respondsToSelector:childrenSel]) {
+                id kids = ((id (*)(id, SEL))objc_msgSend)(node, childrenSel);
+                if ([kids isKindOfClass:[NSArray class]]) {
+                    for (id k in (NSArray *)kids) {
+                        if (k && k != selectorObj && k != areaObj && k != frameObj && k != bubbleObj) {
+                            [queue addObject:k];
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (...) {
+    }
+}
+
+static void Agar_emojiWidgetDidLoad(id self, SEL _cmd) {
+    if (gOrigEmojiWidgetDidLoad) {
+        ((void (*)(id, SEL))gOrigEmojiWidgetDidLoad)(self, _cmd);
+    }
+    AgarBrightenEmojiWidgetToggle(self);
+}
+
+static void Agar_emojiWidgetOnToggle(id self, SEL _cmd) {
+    if (gOrigEmojiWidgetOnToggle) {
+        ((void (*)(id, SEL))gOrigEmojiWidgetOnToggle)(self, _cmd);
+    }
+    AgarBrightenEmojiWidgetToggle(self);
+}
+
 static void Agar_hudSetupOffline(id self, SEL _cmd) {
     if ([AgarParityConfig shared].burstModeActive &&
         [self respondsToSelector:NSSelectorFromString(@"setupFreeForAllBurstHud")]) {
@@ -760,6 +951,12 @@ static void Agar_hudSetupOffline(id self, SEL _cmd) {
     if ([self respondsToSelector:addEmojiSel]) {
         ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
     }
+    if ([AgarParityConfig shared].offlinePartyActive) {
+        SEL addFriendTrackerSel = NSSelectorFromString(@"addFriendTrackerWidget");
+        if ([self respondsToSelector:addFriendTrackerSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(self, addFriendTrackerSel);
+        }
+    }
 }
 
 static void Agar_hudSetupOfflineSolo(id self, SEL _cmd) {
@@ -767,6 +964,12 @@ static void Agar_hudSetupOfflineSolo(id self, SEL _cmd) {
     SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
     if ([self respondsToSelector:addEmojiSel]) {
         ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
+    }
+    if ([AgarParityConfig shared].offlinePartyActive) {
+        SEL addFriendTrackerSel = NSSelectorFromString(@"addFriendTrackerWidget");
+        if ([self respondsToSelector:addFriendTrackerSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(self, addFriendTrackerSel);
+        }
     }
 }
 
@@ -781,7 +984,10 @@ static void Agar_emojiWidgetSetupEmojis(id self, SEL _cmd) {
     if (gOrigEmojiWidgetSetupEmojis) {
         ((void (*)(id, SEL))gOrigEmojiWidgetSetupEmojis)(self, _cmd);
     }
-    if (!self || ![AgarParityConfig shared].unlockAllEmojis) return;
+    if (!self || ![AgarParityConfig shared].unlockAllEmojis) {
+        AgarBrightenEmojiWidgetToggle(self);
+        return;
+    }
 
     @try {
         NSString *plistPath = [[NSBundle mainBundle] pathForResource:@"AgarAllEmojis" ofType:@"plist"];
@@ -816,15 +1022,16 @@ static void Agar_emojiWidgetSetupEmojis(id self, SEL _cmd) {
                 ((void (*)(id, SEL))objc_msgSend)(scrollList, alignSel);
             }
         }
-        SEL sizeSel = NSSelectorFromString(@"setupSelectorSize");
-        if ([self respondsToSelector:sizeSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(self, sizeSel);
-        }
+        AgarBrightenEmojiWidgetToggle(self);
     } @catch (...) {
     }
 }
 
 static BOOL Agar_userSettingsShowSkins(id self, SEL _cmd) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud objectForKey:@"agar_us_showSkins"] != nil) {
+        return [ud boolForKey:@"agar_us_showSkins"];
+    }
     if ([AgarParityConfig shared].unlockAllSkins) return YES;
     return gOrigUserSettingsShowSkins ? ((BOOL (*)(id, SEL))gOrigUserSettingsShowSkins)(self, _cmd) : YES;
 }
@@ -863,8 +1070,12 @@ static int Agar_userInfoBoostMultiplier(id self, SEL _cmd, int boostType) {
 }
 
 static BOOL Agar_userSettingsShowEmoji(id self, SEL _cmd) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud objectForKey:@"agar_us_showEmojiWidget"] != nil) {
+        return [ud boolForKey:@"agar_us_showEmojiWidget"];
+    }
     if ([AgarParityConfig shared].unlockAllEmojis) return YES;
-    return gOrigUserSettingsShowEmoji ? ((BOOL (*)(id, SEL))gOrigUserSettingsShowEmoji)(self, _cmd) : NO;
+    return gOrigUserSettingsShowEmoji ? ((BOOL (*)(id, SEL))gOrigUserSettingsShowEmoji)(self, _cmd) : YES;
 }
 
 static void Agar_userSettingsMaybeUpdateServer(id self, SEL _cmd) {
@@ -1277,6 +1488,18 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"unknownSkinFallbackEquip"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showEmojiWidget"), (IMP)Agar_userSettingsShowEmoji, &gOrigUserSettingsShowEmoji);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showSkins"), (IMP)Agar_userSettingsShowSkins, &gOrigUserSettingsShowSkins);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"loadDefaultSettings:"), (IMP)Agar_usLoadDefaultSettings, &gOrigUsLoadDefaultSettings);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setShowArrow:"), (IMP)Agar_usSetShowArrow, &gOrigUsSetShowArrow);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setShowMass:"), (IMP)Agar_usSetShowMass, &gOrigUsSetShowMass);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setDirectionOnTouch:"), (IMP)Agar_usSetDirectionOnTouch, &gOrigUsSetDirectionOnTouch);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setMenuSfx:"), (IMP)Agar_usSetMenuSfx, &gOrigUsSetMenuSfx);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setArenaSfx:"), (IMP)Agar_usSetArenaSfx, &gOrigUsSetArenaSfx);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setShowPlayerLevel:"), (IMP)Agar_usSetShowPlayerLevel, &gOrigUsSetShowPlayerLevel);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setShowNicknames:"), (IMP)Agar_usSetShowNicknames, &gOrigUsSetShowNicknames);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setShowSkins:"), (IMP)Agar_usSetShowSkins, &gOrigUsSetShowSkins);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setShowEmojiWidget:"), (IMP)Agar_usSetShowEmojiWidget, &gOrigUsSetShowEmojiWidget);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setControlType:"), (IMP)Agar_usSetControlType, &gOrigUsSetControlType);
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"setDarkTheme:"), (IMP)Agar_usSetDarkTheme, &gOrigUsSetDarkTheme);
     }
 
     Class hudCls = NSClassFromString(@"Hud");
@@ -1345,7 +1568,9 @@ void AgarInstallOfflineAndUnlockHooks(void) {
     Class emojiCls = NSClassFromString(@"EmojiWidget");
     if (emojiCls) {
         AgarSwizzleClass(emojiCls, NSSelectorFromString(@"shouldShowEmojiWidget"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"didLoadFromCCBAfterChildren"), (IMP)Agar_emojiWidgetDidLoad, &gOrigEmojiWidgetDidLoad);
         AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"setupEmojis"), (IMP)Agar_emojiWidgetSetupEmojis, &gOrigEmojiWidgetSetupEmojis);
+        AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"onToggle"), (IMP)Agar_emojiWidgetOnToggle, &gOrigEmojiWidgetOnToggle);
     }
 
     Class walletCls = NSClassFromString(@"UserWallet");
