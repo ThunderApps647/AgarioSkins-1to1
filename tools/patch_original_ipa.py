@@ -161,7 +161,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         )
         + _encode_b(0x1001877F4, 0x100049640)
     )
-    expected_orig_a = struct.pack("<IIIIII", 0xA9804FF4, 0x910203FD, 0xAA0803F3, 0x39405C28, 0x12001D09, 0xF940042A)
+    expected_orig_a = struct.pack("<IIIIII", 0xA9087BFD, 0x910203FD, 0xAA0803F3, 0x39405C28, 0x13001D09, 0xF940042A)
     _patch_bytes(data, 0x1877E0, expected_orig_a, cave_trampoline_a, "Trampoline A (0x1877e0) macro shot queue counter")
 
     _patch_bytes(
@@ -191,10 +191,10 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
     )
     expected_orig_b = struct.pack(
         "<IIIIIIIIIIIII",
-        0x7100013F, 0x9A94B148, 0xB4000CA8, 0xAA0003F4,
-        0xF9401C08, 0xF9400C09, 0xEB09011F, 0x54000401,
-        0xAA0103F5, 0xAA1403E0, 0x97FA6721, 0xB4000BA0,
-        0x9100A296,
+        0xB4000CA8, 0xAA0003F4, 0xF9401C08, 0xF9400C09,
+        0xEB09011F, 0x54000421, 0xAA0103F5, 0xAA1403E0,
+        0x97FA6720, 0xB4000B80, 0x9100A296, 0xF9401A80,
+        0x910063E3,
     )
     _patch_bytes(data, 0x187800, expected_orig_b, cave_trampoline_b, "Trampoline B (0x187800) macro shot queue drain")
 
@@ -216,7 +216,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         + _encode_b(0x10018784C, 0x10215111C)
         + struct.pack("<II", 0xD2800000, 0xD65F03C0)  # mov x0, #0; ret
     )
-    expected_orig_c = struct.pack("<IIIIII", 0xF9401402, 0xAA1603E0, 0xAA1503E1, 0x97FA6625, 0xAA0003E3, 0xF9401A81)
+    expected_orig_c = struct.pack("<IIIIII", 0xAA0003E3, 0xF9401A81, 0xAA1603E0, 0xAA1603E2, 0x97FA65BA, 0xF9000FF5)
     _patch_bytes(data, 0x187840, expected_orig_c, cave_trampoline_c, "Trampoline C (0x187840) setTexture nil guard")
 
     _patch_bytes(
