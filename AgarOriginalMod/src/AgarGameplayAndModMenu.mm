@@ -5,24 +5,6 @@
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <string>
-#include <stdio.h>
-#include <fcntl.h>
-#include <stdarg.h>
-#include <unistd.h>
-#include <string.h>
-#include <limits.h>
-#include <dlfcn.h>
-
-#ifndef DYLD_INTERPOSE
-#define DYLD_INTERPOSE(_replacement, _replacee) \
-    __attribute__((used)) static struct { \
-        const void *replacement; \
-        const void *replacee; \
-    } _interpose_##_replacee __attribute__((section("__DATA,__interpose"))) = { \
-        (const void *)(unsigned long)&_replacement, \
-        (const void *)(unsigned long)&_replacee \
-    };
-#endif
 
 extern "C" void AgarEnsurePostLoginServices(void);
 extern "C" void AgarKickMenuMainVisibleObj(id mm);
@@ -366,56 +348,28 @@ static NSString *HookedBundlePathForResourceInDir(id self, SEL _cmd, NSString *n
     return rewritten;
 }
 
-static __thread BOOL tInPosixHook = NO;
-static __thread char tRedirectedConfigPath[PATH_MAX];
-
-static const char *AgarRedirectConfigCPath(const char *path) {
-    if (!path || tInPosixHook) return path;
-    if (strstr(path, "AgarParity_") != NULL) return path;
-
-    size_t len = strlen(path);
-    NSString *resName = nil;
-    if (len >= 24 && strcmp(path + len - 24, "/GameConfiguration.plist") == 0) {
-        resName = @"GameConfiguration";
-    } else if (len >= 15 && strcmp(path + len - 15, "/ValueMap.plist") == 0) {
-        resName = @"ValueMap";
-    }
-    if (!resName) return path;
-    if (access(path, R_OK) != 0) return path;
-
-    tInPosixHook = YES;
-    const char *outPath = path;
-    @autoreleasepool {
-        NSString *rewritten = AgarRewriteBundledConfigPlistPath([NSString stringWithUTF8String:path], resName);
-        if (rewritten.length > 0 && rewritten.length < sizeof(tRedirectedConfigPath)) {
-            strlcpy(tRedirectedConfigPath, rewritten.UTF8String, sizeof(tRedirectedConfigPath));
-            outPath = tRedirectedConfigPath;
+static void AgarWriteLiveConfigPlistsToSearchDirs(void) {
+    @try {
+        NSBundle *mainB = [NSBundle mainBundle];
+        NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+        NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+        if (caches.firstObject) [dirs addObject:caches.firstObject];
+        if (docs.firstObject) [dirs addObject:docs.firstObject];
+        for (NSString *resName in @[@"GameConfiguration", @"ValueMap"]) {
+            NSString *origPath = ((NSString * (*)(id, SEL, NSString *, NSString *))sOrigBundlePathForRes)(
+                mainB, @selector(pathForResource:ofType:), resName, @"plist");
+            if (!origPath.length) continue;
+            NSString *cached = AgarRewriteBundledConfigPlistPath(origPath, resName);
+            NSData *data = cached.length ? [NSData dataWithContentsOfFile:cached] : nil;
+            if (!data.length) continue;
+            NSString *fname = [NSString stringWithFormat:@"%@.plist", resName];
+            for (NSString *dir in dirs) {
+                [data writeToFile:[dir stringByAppendingPathComponent:fname] atomically:YES];
+            }
         }
+    } @catch (...) {
     }
-    tInPosixHook = NO;
-    return outPath;
-}
-
-static FILE *AgarInterposedFopen(const char *path, const char *mode) {
-    using FopenFn = FILE *(*)(const char *, const char *);
-    static FopenFn realFopen = (FopenFn)dlsym(RTLD_NEXT, "fopen");
-    const char *target = (mode && mode[0] == 'r') ? AgarRedirectConfigCPath(path) : path;
-    return realFopen ? realFopen(target, mode) : fopen(target, mode);
-}
-
-static int AgarInterposedOpen(const char *path, int oflag, ...) {
-    using OpenFn = int (*)(const char *, int, ...);
-    static OpenFn realOpen = (OpenFn)dlsym(RTLD_NEXT, "open");
-    mode_t mode = 0;
-    if (oflag & O_CREAT) {
-        va_list ap;
-        va_start(ap, oflag);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-    const char *target = ((oflag & O_ACCMODE) == O_RDONLY) ? AgarRedirectConfigCPath(path) : path;
-    OpenFn fn = realOpen ? realOpen : open;
-    return (oflag & O_CREAT) ? fn(target, oflag, mode) : fn(target, oflag);
 }
 
 static id HookedJSONObjectWithData(Class self, SEL _cmd, NSData *data, NSJSONReadingOptions opt, NSError **error) {
@@ -669,43 +623,43 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
     }
     if (!AgarParityConfig.shared.unlockAllSkins || !skinIdPtr || skinIdPtr->empty()) return;
 
-    NSString *sid = [NSString stringWithUTF8String:skinIdPtr->c_str()];
-    if (!sid.length) return;
-    NSString *imgName = AgarBundledSkinMap()[sid];
-    if (!imgName.length) return;
+    @try {
+        NSString *sid = [NSString stringWithUTF8String:skinIdPtr->c_str()];
+        if (!sid.length) return;
+        NSString *imgName = AgarBundledSkinMap()[sid];
+        if (!imgName.length) return;
 
-    Class tcCls = NSClassFromString(@"CCTextureCache");
-    SEL sharedSel = NSSelectorFromString(@"sharedTextureCache");
-    SEL addImgSel = NSSelectorFromString(@"addImage:");
-    if (!tcCls || ![tcCls respondsToSelector:sharedSel]) return;
-    id tc = ((id (*)(Class, SEL))objc_msgSend)(tcCls, sharedSel);
-    if (!tc || ![tc respondsToSelector:addImgSel]) return;
+        Class tcCls = NSClassFromString(@"CCTextureCache");
+        SEL sharedSel = NSSelectorFromString(@"sharedTextureCache");
+        SEL addImgSel = NSSelectorFromString(@"addImage:");
+        if (!tcCls || ![tcCls respondsToSelector:sharedSel]) return;
+        id tc = ((id (*)(Class, SEL))objc_msgSend)(tcCls, sharedSel);
+        if (!tc || ![tc respondsToSelector:addImgSel]) return;
 
-    id tex = ((id (*)(id, SEL, id))objc_msgSend)(tc, addImgSel, imgName);
-    if (!tex) {
-        NSString *base = [imgName stringByDeletingPathExtension];
-        NSString *ext = [imgName pathExtension];
-        NSString *full = [[NSBundle mainBundle] pathForResource:base ofType:(ext.length ? ext : @"png")];
-        if (full.length) {
-            tex = ((id (*)(id, SEL, id))objc_msgSend)(tc, addImgSel, full);
+        id tex = ((id (*)(id, SEL, id))objc_msgSend)(tc, addImgSel, imgName);
+        if (!tex) {
+            NSString *base = [imgName stringByDeletingPathExtension];
+            NSString *ext = [imgName pathExtension];
+            NSString *full = [[NSBundle mainBundle] pathForResource:base ofType:(ext.length ? ext : @"png")];
+            if (full.length) {
+                tex = ((id (*)(id, SEL, id))objc_msgSend)(tc, addImgSel, full);
+            }
         }
-    }
-    if (!tex) return;
+        if (!tex) return;
 
-    SEL tempSel = NSSelectorFromString(@"setHasTemporarySkin:");
-    if ([self respondsToSelector:tempSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, tempSel, NO);
-    }
-    SEL setTexSel = NSSelectorFromString(@"setSkinTexture:");
-    if ([self respondsToSelector:setTexSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(self, setTexSel, tex);
+        SEL tempSel = NSSelectorFromString(@"setHasTemporarySkin:");
+        if ([self respondsToSelector:tempSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, tempSel, NO);
+        }
+        SEL setTexSel = NSSelectorFromString(@"setSkinTexture:");
+        if ([self respondsToSelector:setTexSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(self, setTexSel, tex);
+        }
+    } @catch (...) {
     }
 }
 
 } // namespace
-
-DYLD_INTERPOSE(AgarInterposedFopen, fopen)
-DYLD_INTERPOSE(AgarInterposedOpen, open)
 
 // MARK: - Floating Mod Menu UI
 
@@ -1512,6 +1466,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onToggleEmojis:(UISwitch *)sw { AgarParityConfig.shared.unlockAllEmojis = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleBlockServers:(UISwitch *)sw { AgarParityConfig.shared.blockRealServers = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)reloadGameplaySettingsNow {
+    AgarWriteLiveConfigPlistsToSearchDirs();
     Class gpCls = NSClassFromString(@"GameplaySettings");
     SEL sharedSel = NSSelectorFromString(@"sharedGameplaySettings");
     SEL reloadSel = NSSelectorFromString(@"reload");
