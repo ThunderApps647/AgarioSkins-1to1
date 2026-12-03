@@ -29,6 +29,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger feedBotCount;
 @property (nonatomic, copy) NSString *playerNickname;
 @property (nonatomic, assign) NSInteger playerLevel;
+@property (nonatomic, assign) NSInteger playerXP;
+@property (nonatomic, assign) BOOL burstModeActive;
 @property (nonatomic, assign) BOOL massBoostActive;
 @property (nonatomic, assign) BOOL xpBoostActive;
 @property (nonatomic, copy) NSString *partyCode;
@@ -36,6 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSArray<NSString *> *partyBotNames;
 
 - (void)save;
+- (void)awardOfflineMatchXP:(NSInteger)xpGained;
 - (double)playerStartRadius;
 - (double)botStartRadius;
 - (void)addPartyBot;

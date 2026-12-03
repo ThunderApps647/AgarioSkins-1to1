@@ -288,12 +288,12 @@ static void Agar_baseArenaLeaveArena(id self, SEL _cmd) {
     }
 }
 
-static void AgarSetIntIvarIfBelow(id obj, const char *name, int minVal) {
+static void AgarSetIntIvar(id obj, const char *name, int val) {
     if (!obj || !name) return;
     Ivar ivar = class_getInstanceVariable([obj class], name);
     if (!ivar) return;
     int *ptr = (int *)((uint8_t *)(__bridge void *)obj + ivar_getOffset(ivar));
-    if (*ptr < minVal) *ptr = minVal;
+    *ptr = val;
 }
 
 static void AgarSetBoolIvar(id obj, const char *name, BOOL val) {
@@ -305,10 +305,11 @@ static void AgarSetBoolIvar(id obj, const char *name, BOOL val) {
 
 static void AgarSyncUserInfoIvars(id userInfo) {
     if (!userInfo) return;
-    int targetLevel = (int)MAX(10, [AgarParityConfig shared].playerLevel);
-    AgarSetIntIvarIfBelow(userInfo, "_level", targetLevel);
-    AgarSetIntIvarIfBelow(userInfo, "_gameJoinedLevel", targetLevel);
-    AgarSetIntIvarIfBelow(userInfo, "_xp_in_level", 250000);
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    int targetLevel = (int)MAX(1, cfg.playerLevel);
+    AgarSetIntIvar(userInfo, "_level", targetLevel);
+    AgarSetIntIvar(userInfo, "_gameJoinedLevel", targetLevel);
+    AgarSetIntIvar(userInfo, "_xp_in_level", (int)MAX(0, cfg.playerXP));
     AgarSetBoolIvar(userInfo, "_isNewUser", NO);
     AgarSetBoolIvar(userInfo, "_paying_user", YES);
 }
@@ -461,6 +462,8 @@ static BOOL Agar_offlineContinueEnter(id self, SEL _cmd, id prevState, BOOL from
     (void)_cmd; (void)prevState; (void)fromStack;
     if ([AgarParityConfig shared].blockRealServers) {
         AgarPlaySoundFile("AGAR.IO_sfx_INGAME_gameOver.mp3", 1.0f, 1.0f);
+        [[AgarParityConfig shared] awardOfflineMatchXP:85];
+        AgarSyncUserInfoFromApp();
         SEL cancelSel = NSSelectorFromString(@"cancelGame");
         if (gOrigOfflineContinueEnter) {
             // Skip presenting OfflineContinueGame UI; return immediately to Main Menu
@@ -555,8 +558,34 @@ static void Agar_offlineHandleParams(id self, SEL _cmd, id dict) {
     if (gOrigOfflineHandleParams) ((void (*)(id, SEL, id))gOrigOfflineHandleParams)(self, _cmd, dict);
 }
 
+static IMP gOrigPlayBurst = NULL;
+
+static void Agar_playBurstModeGame(id self, SEL _cmd) {
+    AgarEnsurePostLoginServices();
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    cfg.burstModeActive = YES;
+    [cfg save];
+    if (cfg.customServerEnabled) {
+        [[AgarMacroServerClient shared] connectToHost:cfg.customServerHost
+                                                 port:(uint16_t)cfg.customServerPort
+                                             nickname:cfg.playerNickname
+                                                 skin:@""];
+    }
+    if (cfg.blockRealServers) {
+        AgarReloadGameplaySettings();
+        SEL offlineSel = NSSelectorFromString(@"playOfflineClassicGame");
+        if ([self respondsToSelector:offlineSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(self, offlineSel);
+            return;
+        }
+    }
+    if (gOrigPlayBurst) ((void (*)(id, SEL))gOrigPlayBurst)(self, _cmd);
+}
+
 static void Agar_offlineOnGameOver(id self, SEL _cmd, const void *gameOverData) {
     AgarPlaySoundFile("AGAR.IO_sfx_INGAME_gameOver.mp3", 1.0f, 1.0f);
+    [[AgarParityConfig shared] awardOfflineMatchXP:85];
+    AgarSyncUserInfoFromApp();
     if (gOrigOfflineOnGameOver) {
         ((void (*)(id, SEL, const void *))gOrigOfflineOnGameOver)(self, _cmd, gameOverData);
     }
@@ -596,6 +625,9 @@ static BOOL Agar_alwaysNOArg1(id self, SEL _cmd, const void *arg) { (void)self; 
 
 static void Agar_playButtonCallback(id self, SEL _cmd) {
     (void)self; (void)_cmd;
+    AgarParityConfig *cfg = [AgarParityConfig shared];
+    cfg.burstModeActive = NO;
+    [cfg save];
     id sm = GetStateMachine();
     if (sm) {
         SEL playSel = NSSelectorFromString(@"playAppropriateClassicGameMode");
@@ -603,6 +635,35 @@ static void Agar_playButtonCallback(id self, SEL _cmd) {
             ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
         }
     }
+}
+
+static void Agar_burstPlayButtonCallback(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    id sm = GetStateMachine();
+    if (sm) {
+        SEL burstSel = NSSelectorFromString(@"playBurstModeGame");
+        if ([sm respondsToSelector:burstSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(sm, burstSel);
+        }
+    }
+}
+
+static void Agar_menuMainViewLockBurst(id self, SEL _cmd, int unlockLevel) {
+    (void)_cmd; (void)unlockLevel;
+    SEL unlockSel = NSSelectorFromString(@"unlockBurstButtonWithAnimation");
+    if (self && [self respondsToSelector:unlockSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(self, unlockSel);
+    }
+}
+
+static int Agar_menuMainPreGameLevel(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return (int)MAX(1, [AgarParityConfig shared].playerLevel);
+}
+
+static int Agar_menuMainPreGameXP(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return (int)MAX(0, [AgarParityConfig shared].playerXP);
 }
 
 // MARK: - UserInfo Level / FTUE / Boosts & UserSettings offline hooks
@@ -619,7 +680,12 @@ static IMP gOrigHudSetupOffline = NULL;
 static IMP gOrigHudSetupOfflineSolo = NULL;
 
 static void Agar_hudSetupOffline(id self, SEL _cmd) {
-    if (gOrigHudSetupOffline) ((void (*)(id, SEL))gOrigHudSetupOffline)(self, _cmd);
+    if ([AgarParityConfig shared].burstModeActive &&
+        [self respondsToSelector:NSSelectorFromString(@"setupFreeForAllBurstHud")]) {
+        ((void (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"setupFreeForAllBurstHud"));
+    } else if (gOrigHudSetupOffline) {
+        ((void (*)(id, SEL))gOrigHudSetupOffline)(self, _cmd);
+    }
     SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
     if ([self respondsToSelector:addEmojiSel]) {
         ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
@@ -695,22 +761,20 @@ static BOOL Agar_userSettingsShowSkins(id self, SEL _cmd) {
 
 static int Agar_userInfoLevel(id self, SEL _cmd) {
     AgarSyncUserInfoIvars(self);
-    int orig = gOrigUserInfoLevel ? ((int (*)(id, SEL))gOrigUserInfoLevel)(self, _cmd) : 1;
-    int target = (int)MAX(10, [AgarParityConfig shared].playerLevel);
-    return MAX(orig, target);
+    (void)_cmd;
+    return (int)MAX(1, [AgarParityConfig shared].playerLevel);
 }
 
 static int Agar_userInfoXpInLevel(id self, SEL _cmd) {
     AgarSyncUserInfoIvars(self);
-    int orig = gOrigUserInfoXpInLevel ? ((int (*)(id, SEL))gOrigUserInfoXpInLevel)(self, _cmd) : 0;
-    return MAX(orig, 250000);
+    (void)_cmd;
+    return (int)MAX(0, [AgarParityConfig shared].playerXP);
 }
 
 static int Agar_userInfoJoinedLevel(id self, SEL _cmd) {
     AgarSyncUserInfoIvars(self);
-    int orig = gOrigUserInfoJoinedLevel ? ((int (*)(id, SEL))gOrigUserInfoJoinedLevel)(self, _cmd) : 1;
-    int target = (int)MAX(10, [AgarParityConfig shared].playerLevel);
-    return MAX(orig, target);
+    (void)_cmd;
+    return (int)MAX(1, [AgarParityConfig shared].playerLevel);
 }
 
 static BOOL Agar_userInfoHasActiveBoost(id self, SEL _cmd, int boostType) {
@@ -1081,6 +1145,7 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(smCls, NSSelectorFromString(@"goToApplicationState:"), (IMP)Agar_goToApplicationState, &gOrigGoToState);
         AgarSwizzleInstance(smCls, NSSelectorFromString(@"goToApplicationState:withConditionBlock:"), (IMP)Agar_goToApplicationStateCond, &gOrigGoToStateCond);
         AgarSwizzleInstance(smCls, NSSelectorFromString(@"playAppropriateClassicGameMode"), (IMP)Agar_playAppropriateClassicGameMode, &gOrigPlayAppropriate);
+        AgarSwizzleInstance(smCls, NSSelectorFromString(@"playBurstModeGame"), (IMP)Agar_playBurstModeGame, &gOrigPlayBurst);
         AgarSwizzleInstance(smCls, NSSelectorFromString(@"markToShowAd"), (IMP)Agar_markToShowAd, NULL);
     }
 
@@ -1094,10 +1159,13 @@ void AgarInstallOfflineAndUnlockHooks(void) {
     Class menuMainCls = NSClassFromString(@"MenuMain");
     if (menuMainCls) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"maybeLockPlayButtons"), (IMP)Agar_noopVoid, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"maybeLockBurstButton"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"startAdsPolling"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayBattleRoyale"), (IMP)Agar_alwaysYES, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayRush"), (IMP)Agar_alwaysYES, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"canPlayBurst"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"getPreGameLevel"), (IMP)Agar_menuMainPreGameLevel, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"getPreGameXP"), (IMP)Agar_menuMainPreGameXP, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateNewsfeedButton"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateFriendsOnlineCounter"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"updateSkinEditorSpeechBubble"), (IMP)Agar_noopVoid, NULL);
@@ -1109,9 +1177,15 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"shouldShowSeasonsPotionsSpeechBubble"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"playButtonCallback"), (IMP)Agar_playButtonCallback, NULL);
+        AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"burstPlayButtonCallback"), (IMP)Agar_burstPlayButtonCallback, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"massButtonCallback"), (IMP)Agar_menuMassButtonCallback, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"xpButtonCallback"), (IMP)Agar_menuXpButtonCallback, NULL);
         AgarSwizzleInstance(menuMainCls, NSSelectorFromString(@"enterWithPreviousState:fromStack:"), (IMP)Agar_menuMainEnter, &gOrigMenuMainEnter);
+    }
+
+    Class menuMainViewCls = NSClassFromString(@"MenuMainView");
+    if (menuMainViewCls) {
+        AgarSwizzleInstance(menuMainViewCls, NSSelectorFromString(@"lockBurstButtonWithLevel:"), (IMP)Agar_menuMainViewLockBurst, NULL);
     }
 
     Class userInfoCls = NSClassFromString(@"UserInfo");

@@ -39,12 +39,21 @@ static IMP sOrigSoftBodyCellInit = NULL;
 static IMP sOrigSoftBodySetupSkin = NULL;
 static IMP sOrigSoftBodySetupColor = NULL;
 static IMP sOrigSetOfflineModeSettings = NULL;
+static IMP sOrigMCScrollSetFriction = NULL;
+static IMP sOrigMCScrollTouchEnded = NULL;
+static IMP sOrigControlsEnableBurst = NULL;
 static __weak id sActiveControlsWidget = nil;
 static __weak id sActiveArenaView = nil;
 static uint64_t sOfflineMatchEpoch = 1;
 static uint64_t sPartyOwnerEpoch = 0;
 static std::unordered_map<uint32_t, NSUInteger> sPartyOwnerToSlot;
 static std::unordered_set<uint32_t> sNonPartyOwners;
+static std::unordered_map<uint32_t, std::string> sOwnerSkinMap;
+static uint32_t sPlayerOwnerId = 0;
+static NSString *sLastPlayerSkinId = nil;
+static float sLastOutwardAimX = 1.0f;
+static float sLastOutwardAimY = 0.0f;
+static BOOL sHasOutwardAim = NO;
 
 struct AgarConfigValue {
     union {
@@ -73,6 +82,10 @@ extern "C" void AgarApplyLiveCppConfig(void) {
         double botRad = fmin(1000.0, fmax(31.6227766, cfg.botStartRadius));
         int64_t maxBots = (int64_t)MAX(5, MIN(cfg.botCount, 120));
         int64_t startPop = (int64_t)MAX(5, MIN(maxBots, maxBots / 2));
+        if (cfg.burstModeActive) {
+            maxBots = MAX(maxBots, 70);
+            startPop = MAX(startPop, 30);
+        }
 
         auto isMutableScalar = [sentinelAddr](AgarConfigValue *v) -> BOOL {
             if (!v || (uintptr_t)v == sentinelAddr) return NO;
@@ -243,6 +256,10 @@ static void HookedSetOfflineModeSettings(id self, SEL _cmd, unsigned int mode) {
 static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
     NSInteger maxBots = cfg.botCount;
     NSInteger startPop = MAX(5, MIN(maxBots, maxBots / 2));
+    if (cfg.burstModeActive) {
+        maxBots = MAX(maxBots, 70);
+        startPop = MAX(startPop, 30);
+    }
     for (id item in arr) {
         if (![item isKindOfClass:[NSMutableDictionary class]]) continue;
         NSMutableDictionary *entry = (NSMutableDictionary *)item;
@@ -258,9 +275,9 @@ static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConf
         } else if ([keyName isEqualToString:@"botRelativeSizeAdvantage"]) {
             valDict[@"_value"] = @(1.0);
         } else if ([keyName isEqualToString:@"maxDecayRateForPlayer"] || [keyName isEqualToString:@"maxDecayRateForBots"]) {
-            valDict[@"_value"] = @(0.99998);
+            valDict[@"_value"] = @(cfg.burstModeActive ? 0.99992 : 0.99998);
         } else if ([keyName isEqualToString:@"baseRadiusForAdaptedDecay"]) {
-            valDict[@"_value"] = @(10000);
+            valDict[@"_value"] = @(cfg.burstModeActive ? 6000 : 10000);
         } else if ([keyName isEqualToString:@"maxCellRadius"]) {
             valDict[@"_value"] = @(3000);
         } else if ([keyName isEqualToString:@"botMaxSplit"]) {
@@ -270,11 +287,11 @@ static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConf
         } else if ([keyName isEqualToString:@"maxSizeViewportForBots"]) {
             valDict[@"_value"] = @(3500);
         } else if ([keyName isEqualToString:@"botUpdateRateInMillis"]) {
-            valDict[@"_value"] = @(25);
+            valDict[@"_value"] = @(cfg.burstModeActive ? 18 : 25);
         } else if ([keyName isEqualToString:@"botUpdateSkipRate"]) {
             valDict[@"_value"] = @(1);
         } else if ([keyName isEqualToString:@"timeToDeployBlinderBots"] || [keyName isEqualToString:@"timeToSpawnBots"]) {
-            valDict[@"_value"] = @(15);
+            valDict[@"_value"] = @(cfg.burstModeActive ? 8 : 15);
         } else if ([keyName isEqualToString:@"startingPopulationType"]) {
             valDict[@"_value"] = @"predator";
         } else if ([keyName isEqualToString:@"maxAllowedMatches"]) {
@@ -696,15 +713,30 @@ static void HookedPlaySoundsOnCellAbsorption(id self, SEL _cmd, id victimCell, i
 
 static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopped) {
     sActiveArenaView = self;
-    ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, axis, stopped);
+    double mag = hypot(axis.x, axis.y);
+    BOOL centered = (stopped || mag < 0.22);
+    if (!centered && mag > 1e-4) {
+        sLastOutwardAimX = (float)(axis.x / mag);
+        sLastOutwardAimY = (float)(axis.y / mag);
+        sHasOutwardAim = YES;
+    }
+    CGPoint forwardedAxis = centered ? CGPointZero : axis;
+    ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, forwardedAxis, centered);
 
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
-        double mag = hypot(axis.x, axis.y);
-        float dx = mag > 1e-4 ? (float)(axis.x / mag) : 0.0f;
-        float dy = mag > 1e-4 ? (float)(axis.y / mag) : 0.0f;
-        float speed = (float)fmin(1.0, mag);
-        [client sendInputX:dx y:dy speed:speed stop:stopped];
+        float dx = (!centered && mag > 1e-4) ? (float)(axis.x / mag) : 0.0f;
+        float dy = (!centered && mag > 1e-4) ? (float)(axis.y / mag) : 0.0f;
+        float speed = centered ? 0.0f : (float)fmin(1.0, mag);
+        [client sendInputX:dx y:dy speed:speed stop:centered];
+    }
+}
+
+static void HookedControlsEnableBurstMode(id self, SEL _cmd, BOOL enable) {
+    sActiveControlsWidget = self;
+    BOOL finalEnable = enable || AgarParityConfig.shared.burstModeActive;
+    if (sOrigControlsEnableBurst) {
+        ((void (*)(id, SEL, BOOL))sOrigControlsEnableBurst)(self, _cmd, finalEnable);
     }
 }
 
@@ -729,6 +761,12 @@ static void HookedControlsSetupControls(id self, SEL _cmd) {
     sActiveControlsWidget = self;
     if (sOrigControlsSetupControls) {
         ((void (*)(id, SEL))sOrigControlsSetupControls)(self, _cmd);
+    }
+    if (AgarParityConfig.shared.burstModeActive) {
+        SEL burstSel = NSSelectorFromString(@"enableBurstMode:");
+        if ([self respondsToSelector:burstSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, burstSel, YES);
+        }
     }
     AgarClearShootCooldowns(self);
 }
@@ -827,17 +865,21 @@ struct AgarOfflineSharedPtr {
     void *ctrl;
 };
 
-static uint8_t *AgarAcquireOfflineMgr(std::shared_ptr<void> *outHold) {
-    // Acquire std::shared_ptr<OfflineModeManagerPImpl> safely via Application->offlineWrapper (0x10003d4c0)
+static uint8_t *AgarAcquireOfflineMgr(void) {
+    // [app + 0x48] is OfflineModeWrapper*; [wrapper + 0x0] directly holds OfflineModeManagerPImpl*.
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     auto getSingleton = (void *(*)(void))(uintptr_t)(0x100004620ULL + slide);
-    auto getOfflineMgr = (void (*)(void *, void *))(uintptr_t)(0x10003d4c0ULL + slide);
     void *app = getSingleton();
     if (!app) return nullptr;
     void *wrapper = *(void **)((uint8_t *)app + 0x48);
-    if (!wrapper) return nullptr;
-    getOfflineMgr(outHold, wrapper);
-    return (uint8_t *)outHold->get();
+    if (!wrapper || (uintptr_t)wrapper < 0x100000000ULL) return nullptr;
+    uint8_t *mgr = *(uint8_t **)wrapper;
+    if (!mgr || (uintptr_t)mgr < 0x100000000ULL) return nullptr;
+    if (*(uint8_t *)(mgr + 0x282) != 0) return nullptr;
+    uint32_t mapSz = *(uint32_t *)(mgr + 0x13c);
+    if (mapSz < 500 || mapSz > 100000) return nullptr;
+    if (!*(void **)(mgr + 0x370)) return nullptr;
+    return mgr;
 }
 
 static uint64_t sLiveWorldEpoch = 0;
@@ -853,8 +895,7 @@ static void AgarSyncAndDriveOfflineWorld(void) {
     auto clampPos = (void (*)(void *, float *, float))(uintptr_t)(0x10004c888ULL + slide);
     auto qtUpdate = (void (*)(void *, void *, float *))(uintptr_t)(0x10004c8f0ULL + slide);
 
-    std::shared_ptr<void> hold;
-    uint8_t *mgr = AgarAcquireOfflineMgr(&hold);
+    uint8_t *mgr = AgarAcquireOfflineMgr();
     if (!mgr) return;
 
     void *mtx = (void *)(mgr + 0x458);
@@ -865,6 +906,8 @@ static void AgarSyncAndDriveOfflineWorld(void) {
             sSpawnFixedOwners.clear();
             sBotLastSplitTime.clear();
             sBotLastShootTime.clear();
+            sOwnerSkinMap.clear();
+            sPlayerOwnerId = 0;
         }
 
         AgarParityConfig *cfg = AgarParityConfig.shared;
@@ -1066,6 +1109,34 @@ static void AgarSyncAndDriveOfflineWorld(void) {
         CFTimeInterval wallNow = CACurrentMediaTime();
         auto playerIt = ownerMap.find(playerOwnerId);
         const OwnerSummary *playerOwner = (playerIt != ownerMap.end()) ? &playerIt->second : nullptr;
+
+        // 5a. Prevent center-feeding when joystick is centered (stopped != 0)
+        if (playerOwner && playerOwner->record && playerOwner->count > 0) {
+            uint8_t stopped = *(uint8_t *)(playerOwner->record + 0x50);
+            if (stopped != 0) {
+                float aimX = *(float *)(playerOwner->record + 0x54);
+                float aimY = *(float *)(playerOwner->record + 0x58);
+                float amag = sqrtf(aimX * aimX + aimY * aimY);
+                if (amag > 0.05f) {
+                    aimX /= amag;
+                    aimY /= amag;
+                    sLastOutwardAimX = aimX;
+                    sLastOutwardAimY = aimY;
+                    sHasOutwardAim = YES;
+                } else if (sHasOutwardAim) {
+                    aimX = sLastOutwardAimX;
+                    aimY = sLastOutwardAimY;
+                } else {
+                    aimX = 1.0f;
+                    aimY = 0.0f;
+                }
+                for (size_t idx : playerOwner->cellIndices) {
+                    uint8_t *c = allCells[idx].cell;
+                    *(float *)(c + 0x1c) = aimX;
+                    *(float *)(c + 0x20) = aimY;
+                }
+            }
+        }
 
         for (auto &kv : ownerMap) {
             OwnerSummary &bot = kv.second;
@@ -1355,6 +1426,16 @@ static void AgarApplySkinOutlineColorToCell(id cell, NSString *skinId) {
         uint8_t *p = base + ivar_getOffset(ivParent);
         p[0] = r; p[1] = g; p[2] = b; p[3] = b;
     }
+    Ivar ivReal = class_getInstanceVariable(cls, "_realColor");
+    if (ivReal) {
+        uint8_t *p = base + ivar_getOffset(ivReal);
+        p[0] = r; p[1] = g; p[2] = b;
+    }
+    Ivar ivDisp = class_getInstanceVariable(cls, "_displayedColor");
+    if (ivDisp) {
+        uint8_t *p = base + ivar_getOffset(ivDisp);
+        p[0] = r; p[1] = g; p[2] = b;
+    }
 }
 
 static NSString *AgarBotSkinIdForOwner(uint32_t ownerId) {
@@ -1376,6 +1457,98 @@ static NSString *AgarBotSkinIdForOwner(uint32_t ownerId) {
     return botSkins[h % botSkins.count];
 }
 
+static int32_t AgarVisibleLevelForCell(uint32_t ownerId, BOOL isBotCell) {
+    if (!isBotCell) {
+        return (int32_t)MAX(1, MIN(150, AgarParityConfig.shared.playerLevel));
+    }
+    uint32_t h = ownerId * 2654435761U;
+    // Roughly half of offline bots display a visible level badge (matching live servers)
+    if ((h % 100U) >= 52U) return 0;
+    return (int32_t)(8U + ((h >> 8) % 118U));
+}
+
+static void AgarAttachLevelBadgeToCell(id cell, int32_t level) {
+    if (!cell || level <= 0) return;
+    @try {
+        Class cls = [cell class];
+        Ivar canShowIvar = class_getInstanceVariable(cls, "_canShowLevel");
+        if (canShowIvar) {
+            *((uint8_t *)((uint8_t *)(__bridge void *)cell + ivar_getOffset(canShowIvar))) = 1;
+        }
+        Ivar lvlIvar = class_getInstanceVariable(cls, "_playerLevel");
+        if (lvlIvar) {
+            *((int32_t *)((uint8_t *)(__bridge void *)cell + ivar_getOffset(lvlIvar))) = level;
+        }
+        Ivar nameRootIvar = class_getInstanceVariable(cls, "_nameRoot");
+        id hostNode = nameRootIvar ? object_getIvar(cell, nameRootIvar) : cell;
+        if (!hostNode) hostNode = cell;
+
+        SEL getChildTag = NSSelectorFromString(@"getChildByTag:");
+        if ([hostNode respondsToSelector:getChildTag]) {
+            id existing = ((id (*)(id, SEL, NSInteger))objc_msgSend)(hostNode, getChildTag, 99142);
+            if (existing) {
+                SEL setStrSel = NSSelectorFromString(@"setString:");
+                if ([existing respondsToSelector:setStrSel]) {
+                    std::string s = "★ Lv." + std::to_string(level);
+                    ((void (*)(id, SEL, const std::string *))objc_msgSend)(existing, setStrSel, &s);
+                }
+                return;
+            }
+        }
+
+        Class lblCls = NSClassFromString(@"CCLabelTTF");
+        SEL lblFactory = NSSelectorFromString(@"labelWithString:fontName:fontSize:");
+        if (!lblCls || ![lblCls respondsToSelector:lblFactory]) return;
+
+        NSString *badgeText = [NSString stringWithFormat:@"★ %d", level];
+        id lbl = ((id (*)(Class, SEL, NSString *, NSString *, float))objc_msgSend)(
+            lblCls, lblFactory, badgeText, @"Helvetica-Bold", 16.0f);
+        if (!lbl) return;
+
+        struct AgarCC3B { uint8_t r, g, b; };
+        SEL setColorSel = NSSelectorFromString(@"setColor:");
+        if ([lbl respondsToSelector:setColorSel]) {
+            AgarCC3B gold = {255, 224, 64};
+            ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(lbl, setColorSel, gold);
+        }
+        SEL setPosSel = NSSelectorFromString(@"setPosition:");
+        if ([lbl respondsToSelector:setPosSel]) {
+            CGPoint p = CGPointMake(0.0f, 28.0f);
+            ((void (*)(id, SEL, CGPoint))objc_msgSend)(lbl, setPosSel, p);
+        }
+        SEL setTagSel = NSSelectorFromString(@"setTag:");
+        if ([lbl respondsToSelector:setTagSel]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(lbl, setTagSel, 99142);
+        }
+        SEL addChildSel = NSSelectorFromString(@"addChild:z:");
+        if ([hostNode respondsToSelector:addChildSel]) {
+            ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(hostNode, addChildSel, lbl, 12);
+        }
+    } @catch (...) {
+    }
+}
+
+static NSString *AgarEquippedSkinIdFromUserData(void) {
+    Class appCls = NSClassFromString(@"Application");
+    SEL sharedSel = NSSelectorFromString(@"sharedApplication");
+    if (!appCls || ![appCls respondsToSelector:sharedSel]) return nil;
+    id app = ((id (*)(Class, SEL))objc_msgSend)(appCls, sharedSel);
+    SEL udSel = NSSelectorFromString(@"userData");
+    id ud = (app && [app respondsToSelector:udSel]) ? ((id (*)(id, SEL))objc_msgSend)(app, udSel) : nil;
+    if (!ud) return nil;
+    for (NSString *selName in @[@"equippedSkinId", @"skinId", @"selectedSkinId"]) {
+        SEL s = NSSelectorFromString(selName);
+        if ([ud respondsToSelector:s]) {
+            const char *enc = method_getTypeEncoding(class_getInstanceMethod([ud class], s));
+            if (enc && enc[0] == '@') {
+                id val = ((id (*)(id, SEL))objc_msgSend)(ud, s);
+                if ([val isKindOfClass:[NSString class]] && [(NSString *)val length]) return val;
+            }
+        }
+    }
+    return nil;
+}
+
 static id HookedSoftBodyCellInit(id self,
                                  SEL _cmd,
                                  const void *cellState,
@@ -1386,7 +1559,9 @@ static id HookedSoftBodyCellInit(id self,
                                  BOOL isSoloLevellingCell) {
     BOOL isBotCell = NO;
     uint32_t ownerId = 0;
+    int32_t cellType = -1;
     if (cellState) {
+        cellType = *(const int32_t *)cellState;
         const uint32_t *ownerPtr = *(const uint32_t * const *)((const uint8_t *)cellState + 0x40);
         if (ownerPtr) ownerId = *ownerPtr;
     }
@@ -1445,16 +1620,54 @@ static id HookedSoftBodyCellInit(id self,
     }
     id cell = ((id (*)(id, SEL, const void *, NSString *, BOOL, BOOL, BOOL, BOOL))sOrigSoftBodyCellInit)(
         self, _cmd, cellState, name, isShopCell, isPartyCell, isSkinEditorCell, isSoloLevellingCell);
-    if (cell && isBotCell && ownerId != 0 && cfg.botSkinsEnabled && cfg.unlockAllSkins) {
-        NSString *botSkinPid = AgarBotSkinIdForOwner(ownerId);
-        if (botSkinPid.length) {
-            objc_setAssociatedObject(cell, "agar_cell_skin_id", botSkinPid, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            SEL setupSel = NSSelectorFromString(@"setupSkinWithId:isShopCell:");
-            if ([cell respondsToSelector:setupSel]) {
-                std::string sidStr(botSkinPid.UTF8String);
-                ((void (*)(id, SEL, const std::string *, BOOL))objc_msgSend)(cell, setupSel, &sidStr, NO);
+    if (cell && !isShopCell && !isSkinEditorCell) {
+        if (ownerId != 0) {
+            objc_setAssociatedObject(cell, "agar_cell_owner_id", @(ownerId), OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
+        if (cellType == 0 && name.length > 0) {
+            if (!isBotCell && ownerId != 0) {
+                sPlayerOwnerId = ownerId;
+                NSString *psid = AgarEquippedSkinIdFromUserData() ?: sLastPlayerSkinId;
+                if (psid.length) {
+                    NSString *res = AgarResolveSkinIdForLookup(psid);
+                    sLastPlayerSkinId = res;
+                    sOwnerSkinMap[ownerId] = std::string(res.UTF8String);
+                    objc_setAssociatedObject(cell, "agar_cell_skin_id", res, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                    AgarApplySkinOutlineColorToCell(cell, res);
+                }
+            } else if (isBotCell && ownerId != 0 && cfg.botSkinsEnabled && cfg.unlockAllSkins) {
+                NSString *botSkinPid = AgarBotSkinIdForOwner(ownerId);
+                if (botSkinPid.length) {
+                    sOwnerSkinMap[ownerId] = std::string(botSkinPid.UTF8String);
+                    objc_setAssociatedObject(cell, "agar_cell_skin_id", botSkinPid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                    SEL setupSel = NSSelectorFromString(@"setupSkinWithId:isShopCell:");
+                    if ([cell respondsToSelector:setupSel]) {
+                        std::string sidStr(botSkinPid.UTF8String);
+                        ((void (*)(id, SEL, const std::string *, BOOL))objc_msgSend)(cell, setupSel, &sidStr, NO);
+                    }
+                    AgarApplySkinOutlineColorToCell(cell, botSkinPid);
+                }
             }
-            AgarApplySkinOutlineColorToCell(cell, botSkinPid);
+            int32_t visLvl = AgarVisibleLevelForCell(ownerId, isBotCell);
+            if (visLvl > 0) {
+                AgarAttachLevelBadgeToCell(cell, visLvl);
+            }
+        } else if (cellType != 0 && name.length == 0) {
+            // Ejected mass cells inherit owner's resolved skin color (player or bot)
+            NSString *ejectSkinPid = nil;
+            if (ownerId != 0) {
+                auto it = sOwnerSkinMap.find(ownerId);
+                if (it != sOwnerSkinMap.end() && !it->second.empty()) {
+                    ejectSkinPid = [NSString stringWithUTF8String:it->second.c_str()];
+                }
+            }
+            if (!ejectSkinPid.length && ownerId == sPlayerOwnerId && sLastPlayerSkinId.length) {
+                ejectSkinPid = sLastPlayerSkinId;
+            }
+            if (ejectSkinPid.length) {
+                objc_setAssociatedObject(cell, "agar_cell_skin_id", ejectSkinPid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                AgarApplySkinOutlineColorToCell(cell, ejectSkinPid);
+            }
         }
     }
     return cell;
@@ -1465,6 +1678,15 @@ static void HookedSoftBodySetupColor(id self, SEL _cmd) {
         ((void (*)(id, SEL))sOrigSoftBodySetupColor)(self, _cmd);
     }
     NSString *assocSid = objc_getAssociatedObject(self, "agar_cell_skin_id");
+    if (!assocSid.length) {
+        NSNumber *ownerNum = objc_getAssociatedObject(self, "agar_cell_owner_id");
+        if (ownerNum) {
+            auto it = sOwnerSkinMap.find(ownerNum.unsignedIntValue);
+            if (it != sOwnerSkinMap.end() && !it->second.empty()) {
+                assocSid = [NSString stringWithUTF8String:it->second.c_str()];
+            }
+        }
+    }
     if (assocSid.length) {
         AgarApplySkinOutlineColorToCell(self, assocSid);
     }
@@ -1481,6 +1703,13 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
         NSString *sid = AgarResolveSkinIdForLookup(rawSid);
         if (!sid.length) return;
         objc_setAssociatedObject(self, "agar_cell_skin_id", sid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        NSNumber *ownerNum = objc_getAssociatedObject(self, "agar_cell_owner_id");
+        if (ownerNum && ownerNum.unsignedIntValue != 0) {
+            sOwnerSkinMap[ownerNum.unsignedIntValue] = std::string(sid.UTF8String);
+            if (ownerNum.unsignedIntValue == sPlayerOwnerId) sLastPlayerSkinId = sid;
+        } else if (!isShopCell) {
+            sLastPlayerSkinId = sid;
+        }
         AgarApplySkinOutlineColorToCell(self, sid);
 
         NSString *imgName = AgarBundledSkinMap()[sid];
@@ -1526,6 +1755,34 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
 
 } // namespace
 
+// MARK: - MCScrollView faster deceleration & Skins Quick Scroller
+
+static void HookedMCScrollSetFriction(id self, SEL _cmd, double friction) {
+    // Lower deceleration constant => ~3.5x longer coast distance when flicking through 1984 skins
+    double tuned = (friction > 50.0) ? fmax(40.0, friction * 0.25) : friction;
+    if (sOrigMCScrollSetFriction) {
+        ((void (*)(id, SEL, double))sOrigMCScrollSetFriction)(self, _cmd, tuned);
+    }
+}
+
+static void HookedMCScrollTouchEnded(id self, SEL _cmd, id touch, id event) {
+    if (self) {
+        SEL setFricSel = NSSelectorFromString(@"setFriction:");
+        if ([self respondsToSelector:setFricSel]) {
+            Ivar iv = class_getInstanceVariable([self class], "_friction");
+            if (iv) {
+                double cur = *((double *)((uint8_t *)(__bridge void *)self + ivar_getOffset(iv)));
+                if (cur > 80.0 && cur < 50000.0) {
+                    *((double *)((uint8_t *)(__bridge void *)self + ivar_getOffset(iv))) = fmax(40.0, cur * 0.55);
+                }
+            }
+        }
+    }
+    if (sOrigMCScrollTouchEnded) {
+        ((void (*)(id, SEL, id, id))sOrigMCScrollTouchEnded)(self, _cmd, touch, event);
+    }
+}
+
 // MARK: - Floating Mod Menu UI
 
 @interface AgarModMenuController : NSObject <UITextFieldDelegate>
@@ -1536,6 +1793,9 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
 @property (nonatomic, strong) NSTimer *hudVisibilityTimer;
 @property (nonatomic, strong) UIView *partyBotsBar;
 @property (nonatomic, strong) UILabel *partyBotsBarLabel;
+@property (nonatomic, strong) UIView *skinsScrollerBar;
+@property (nonatomic, strong) UISlider *skinsQuickSlider;
+@property (nonatomic, strong) UILabel *levelBadgeLabel;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UIView *headerView;
 @property (nonatomic, strong) UILabel *headerTitleLabel;
@@ -1810,8 +2070,38 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
         if (self.partyBotsBar.superview != win) {
             [win addSubview:self.partyBotsBar];
         }
+        if (!self.skinsScrollerBar) {
+            CGFloat barH = MIN(260.0, win.bounds.size.height * 0.62);
+            UIView *sbar = [[UIView alloc] initWithFrame:CGRectMake(win.bounds.size.width - 36.0,
+                                                                    CGRectGetMidY(win.bounds) - barH * 0.5,
+                                                                    30.0,
+                                                                    barH)];
+            sbar.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.65];
+            sbar.layer.cornerRadius = 15.0;
+            sbar.layer.borderWidth = 1.0;
+            sbar.layer.borderColor = [UIColor colorWithRed:0.0 green:1.0 blue:0.45 alpha:0.85].CGColor;
+            sbar.layer.zPosition = 99996;
+            sbar.hidden = YES;
+
+            UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, barH - 20.0, 30.0)];
+            sl.minimumValue = 0.0f;
+            sl.maximumValue = 1.0f;
+            sl.value = 0.0f;
+            sl.minimumTrackTintColor = [UIColor colorWithRed:0.0 green:1.0 blue:0.45 alpha:1.0];
+            sl.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.25];
+            sl.transform = CGAffineTransformMakeRotation((CGFloat)M_PI_2);
+            sl.center = CGPointMake(15.0, barH * 0.5);
+            [sl addTarget:self action:@selector(onSkinsQuickScroll:) forControlEvents:UIControlEventValueChanged];
+            [sbar addSubview:sl];
+            self.skinsScrollerBar = sbar;
+            self.skinsQuickSlider = sl;
+        }
+        if (self.skinsScrollerBar.superview != win) {
+            [win addSubview:self.skinsScrollerBar];
+        }
         [win bringSubviewToFront:self.macroButton];
         [win bringSubviewToFront:self.partyBotsBar];
+        [win bringSubviewToFront:self.skinsScrollerBar];
         if (self.panelView && self.panelView.superview == win) {
             [win bringSubviewToFront:self.panelView];
         }
@@ -1911,9 +2201,40 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     }];
 }
 
+- (void)onSkinsQuickScroll:(UISlider *)slider {
+    id sm = [self currentGameStateMachine];
+    if (!sm) return;
+    SEL topSel = NSSelectorFromString(@"currentStateInstance");
+    if (![sm respondsToSelector:topSel]) return;
+    id inst = ((id (*)(id, SEL))objc_msgSend)(sm, topSel);
+    if (!inst || ![NSStringFromClass([inst class]) isEqualToString:@"MenuShopSkins"]) return;
+
+    Ivar viewIvar = class_getInstanceVariable([inst class], "_menuShopSkinsView") ?: class_getInstanceVariable([inst class], "_view");
+    id skinsView = viewIvar ? object_getIvar(inst, viewIvar) : nil;
+    if (!skinsView && [inst respondsToSelector:NSSelectorFromString(@"view")]) {
+        skinsView = ((id (*)(id, SEL))objc_msgSend)(inst, NSSelectorFromString(@"view"));
+    }
+    if (!skinsView) return;
+
+    Ivar tblIvar = class_getInstanceVariable([skinsView class], "_table");
+    id table = tblIvar ? object_getIvar(skinsView, tblIvar) : nil;
+    float maxOffset = 22000.0f;
+    SEL limitSel = NSSelectorFromString(@"getScrollLimit");
+    if (table && [table respondsToSelector:limitSel]) {
+        CGPoint lim = ((CGPoint (*)(id, SEL))objc_msgSend)(table, limitSel);
+        if (fabsf((float)lim.y) > 50.0f) maxOffset = fabsf((float)lim.y);
+    }
+    float targetOff = slider.value * maxOffset;
+    SEL setOffSel = NSSelectorFromString(@"setTableOffset:");
+    if ([skinsView respondsToSelector:setOffSel]) {
+        ((void (*)(id, SEL, float))objc_msgSend)(skinsView, setOffSel, targetOff);
+    }
+}
+
 - (void)updateMacroButtonVisibility {
     BOOL inArena = NO;
     BOOL inPartyMenu = NO;
+    BOOL inSkinsMenu = NO;
     id sm = [self currentGameStateMachine];
     SEL topSel = NSSelectorFromString(@"currentStateInstance");
     if (sm && [sm respondsToSelector:topSel]) {
@@ -1924,6 +2245,9 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
         }
         if ([cname isEqualToString:@"MenuPartyMode"]) {
             inPartyMenu = YES;
+        }
+        if ([cname isEqualToString:@"MenuShopSkins"]) {
+            inSkinsMenu = YES;
         }
     }
     AgarParityConfig *cfg = AgarParityConfig.shared;
@@ -1954,6 +2278,19 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
             self.partyBotsBarLabel.text = [NSString stringWithFormat:@"Party Bots: %lu/10",
                                            (unsigned long)cfg.partyBotNames.count];
             [self.partyBotsBar.window bringSubviewToFront:self.partyBotsBar];
+        }
+    }
+    if (self.skinsScrollerBar && self.skinsScrollerBar.window) {
+        self.skinsScrollerBar.hidden = !inSkinsMenu;
+        if (inSkinsMenu) {
+            CGFloat barH = MIN(260.0, self.skinsScrollerBar.window.bounds.size.height * 0.62);
+            self.skinsScrollerBar.frame = CGRectMake(self.skinsScrollerBar.window.bounds.size.width - 36.0,
+                                                     CGRectGetMidY(self.skinsScrollerBar.window.bounds) - barH * 0.5,
+                                                     30.0,
+                                                     barH);
+            self.skinsQuickSlider.frame = CGRectMake(0, 0, barH - 20.0, 30.0);
+            self.skinsQuickSlider.center = CGPointMake(15.0, barH * 0.5);
+            [self.skinsScrollerBar.window bringSubviewToFront:self.skinsScrollerBar];
         }
     }
 }
@@ -2355,7 +2692,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
         self.burstLabel = l5;
         self.intervalLabel = l6;
     } else if (page == 3) {
-        UILabel *l1 = nil, *l4 = nil;
+        UILabel *l1 = nil, *l4 = nil, *llv = nil;
         [self.scrollView addSubview:[self xelahotSliderRow:@"Start Mass"
                                                      desc:@"Player starting mass in offline mode (10 to 10000)."
                                                       min:10 max:10000 value:cfg.playerStartMass valueLabel:&l1 action:@selector(onPlayerMass:) y:y]];
@@ -2364,8 +2701,23 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
                                                      desc:@"Camera zoom multiplier in arena."
                                                       min:0.25 max:3.0 value:cfg.zoomMultiplier valueLabel:&l4 action:@selector(onZoom:) y:y]];
         y += 60;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Player Level"
+                                                     desc:@"Your offline progression level (1 to 150, earns XP from matches)."
+                                                      min:1 max:150 value:cfg.playerLevel valueLabel:&llv action:@selector(onPlayerLevel:) y:y]];
+        y += 60;
         self.playerMassLabel = l1;
         self.zoomLabel = l4;
+        self.levelBadgeLabel = llv;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Burst Mode"
+                                                     desc:@"Enables fast-paced Burst Mode HUD & arena tuning."
+                                                     isOn:cfg.burstModeActive
+                                                   getter:^BOOL{ return AgarParityConfig.shared.burstModeActive; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.burstModeActive = v;
+                                                       [AgarParityConfig.shared save];
+                                                       [weakSelf reloadGameplaySettingsNow];
+                                                   } y:y]];
+        y += 40;
         [self.scrollView addSubview:[self xelahotActionRow:@"Apply & Reload" color:nil action:@selector(onApplyConfig) y:y]];
         y += 40;
     } else if (page == 4) {
@@ -2429,6 +2781,8 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
         y += 40;
     } else if (page == 6) {
         [self.scrollView addSubview:[self xelahotActionRow:@"Play Offline" color:nil action:@selector(onQuickPlayOffline) y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Play Burst Mode" color:[UIColor colorWithRed:1.0 green:0.82 blue:0.25 alpha:1.0] action:@selector(onQuickPlayBurst) y:y]];
         y += 40;
         [self.scrollView addSubview:[self xelahotActionRow:@"Main Menu" color:[UIColor whiteColor] action:@selector(onQuickMainMenu) y:y]];
         y += 40;
@@ -2519,12 +2873,18 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     self.zoomLabel.text = [NSString stringWithFormat:@"%.2fx", cfg.zoomMultiplier];
     self.burstLabel.text = [NSString stringWithFormat:@"%ldx", (long)cfg.macroBurstCount];
     self.intervalLabel.text = [NSString stringWithFormat:@"%ld ms", (long)cfg.macroIntervalMs];
+    self.levelBadgeLabel.text = [NSString stringWithFormat:@"Lv.%ld", (long)cfg.playerLevel];
 }
 
 - (void)onPlayerMass:(UISlider *)s { AgarParityConfig.shared.playerStartMass = round(s.value / 10.0) * 10.0; [self updateSliderLabels]; }
 - (void)onBotMass:(UISlider *)s { AgarParityConfig.shared.botStartMass = round(s.value / 10.0) * 10.0; [self updateSliderLabels]; }
 - (void)onBotCount:(UISlider *)s { AgarParityConfig.shared.botCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
 - (void)onZoom:(UISlider *)s { AgarParityConfig.shared.zoomMultiplier = s.value; [self updateSliderLabels]; }
+- (void)onPlayerLevel:(UISlider *)s {
+    AgarParityConfig.shared.playerLevel = MAX(1, MIN(150, (NSInteger)llroundf(s.value)));
+    [AgarParityConfig.shared save];
+    [self updateSliderLabels];
+}
 - (void)onBurstCount:(UISlider *)s { AgarParityConfig.shared.macroBurstCount = MAX(1, MIN(100, (NSInteger)llroundf(s.value))); [self updateSliderLabels]; }
 - (void)onIntervalMs:(UISlider *)s { AgarParityConfig.shared.macroIntervalMs = MAX(1, MIN(250, (NSInteger)llroundf(s.value))); [self updateSliderLabels]; }
 - (void)onFeedBots:(UISlider *)s { AgarParityConfig.shared.feedBotCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
@@ -2689,6 +3049,23 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 - (void)onQuickPlayOffline {
     [self closePanel];
     AgarEnsurePostLoginServices();
+    AgarParityConfig.shared.burstModeActive = NO;
+    [AgarParityConfig.shared save];
+    [self reloadGameplaySettingsNow];
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.panelView);
+    id sm = [self currentGameStateMachine];
+    if (!sm) return;
+    [self dismissLoadingStateIfStacked:sm];
+    SEL playSel = NSSelectorFromString(@"playOfflineClassicGame");
+    if ([sm respondsToSelector:playSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(sm, playSel);
+    }
+}
+
+- (void)onQuickPlayBurst {
+    [self closePanel];
+    AgarEnsurePostLoginServices();
+    AgarParityConfig.shared.burstModeActive = YES;
     [AgarParityConfig.shared save];
     [self reloadGameplaySettingsNow];
     AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.panelView);
@@ -2838,6 +3215,23 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             NSSelectorFromString(@"splitPlayer"),
                             (IMP)HookedControlsSplitPlayer,
                             &sOrigControlsSplitPlayer);
+        AgarSwizzleInstance(controlsWidget,
+                            NSSelectorFromString(@"enableBurstMode:"),
+                            (IMP)HookedControlsEnableBurstMode,
+                            &sOrigControlsEnableBurst);
+    }
+
+    // 3b. Faster Skins & Scroll List Momentum
+    Class mcScrollCls = NSClassFromString(@"MCScrollView");
+    if (mcScrollCls) {
+        AgarSwizzleInstance(mcScrollCls,
+                            NSSelectorFromString(@"setFriction:"),
+                            (IMP)HookedMCScrollSetFriction,
+                            &sOrigMCScrollSetFriction);
+        AgarSwizzleInstance(mcScrollCls,
+                            NSSelectorFromString(@"ccTouchEnded:withEvent:"),
+                            (IMP)HookedMCScrollTouchEnded,
+                            &sOrigMCScrollTouchEnded);
     }
 
     // 4. Offline Arena setupView & update hooks

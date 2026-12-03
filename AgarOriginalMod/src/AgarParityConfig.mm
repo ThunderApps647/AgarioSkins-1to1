@@ -21,6 +21,8 @@ static NSString * const kKeyCustomSrvPort   = @"agar_mod_customServerPort";
 static NSString * const kKeyFeedBotCount    = @"agar_mod_feedBotCount";
 static NSString * const kKeyNickname        = @"agar_mod_nickname";
 static NSString * const kKeyPlayerLevel     = @"agar_mod_playerLevel";
+static NSString * const kKeyPlayerXP        = @"agar_mod_playerXP";
+static NSString * const kKeyBurstModeActive = @"agar_mod_burstModeActive";
 static NSString * const kKeyMassBoostActive = @"agar_mod_massBoostActive";
 static NSString * const kKeyXpBoostActive   = @"agar_mod_xpBoostActive";
 static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
@@ -62,7 +64,9 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
             kKeyCustomSrvPort: @(34567),
             kKeyFeedBotCount: @(0),
             kKeyNickname: @"Player",
-            kKeyPlayerLevel: @(100),
+            kKeyPlayerLevel: @(1),
+            kKeyPlayerXP: @(0),
+            kKeyBurstModeActive: @(NO),
             kKeyMassBoostActive: @(YES),
             kKeyXpBoostActive: @(YES),
             kKeyPartyCode: @"",
@@ -88,7 +92,9 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
         _customServerPort = [ud integerForKey:kKeyCustomSrvPort];
         _feedBotCount = [ud integerForKey:kKeyFeedBotCount];
         _playerNickname = [[ud stringForKey:kKeyNickname] copy] ?: @"Player";
-        _playerLevel = MAX(10, [ud integerForKey:kKeyPlayerLevel]);
+        _playerLevel = MAX(1, MIN(150, [ud integerForKey:kKeyPlayerLevel]));
+        _playerXP = MAX(0, [ud integerForKey:kKeyPlayerXP]);
+        _burstModeActive = [ud boolForKey:kKeyBurstModeActive];
         _massBoostActive = [ud boolForKey:kKeyMassBoostActive];
         _xpBoostActive = [ud boolForKey:kKeyXpBoostActive];
         _partyCode = [[ud stringForKey:kKeyPartyCode] copy] ?: @"";
@@ -121,6 +127,8 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
     [ud setInteger:_feedBotCount forKey:kKeyFeedBotCount];
     [ud setObject:_playerNickname forKey:kKeyNickname];
     [ud setInteger:_playerLevel forKey:kKeyPlayerLevel];
+    [ud setInteger:_playerXP forKey:kKeyPlayerXP];
+    [ud setBool:_burstModeActive forKey:kKeyBurstModeActive];
     [ud setBool:_massBoostActive forKey:kKeyMassBoostActive];
     [ud setBool:_xpBoostActive forKey:kKeyXpBoostActive];
     [ud setObject:_partyCode ?: @"" forKey:kKeyPartyCode];
@@ -163,6 +171,47 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
 
 - (void)clearPartyBots {
     _partyBotNames = @[];
+    [self save];
+}
+
+static NSInteger AgarXPRequiredForNextLevel(NSInteger level) {
+    static NSArray<NSNumber *> *xpTable = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSNumber *> *arr = [NSMutableArray arrayWithCapacity:155];
+        NSString *path = [[NSBundle mainBundle] pathForResource:@"Slice_Gameplay - XP to Level" ofType:@"plist"];
+        NSArray *plist = path.length ? [NSArray arrayWithContentsOfFile:path] : nil;
+        if ([plist isKindOfClass:[NSArray class]]) {
+            for (id item in plist) {
+                if (![item isKindOfClass:[NSDictionary class]]) continue;
+                id v = item[@"xpToNextLevel"];
+                NSNumber *num = [v isKindOfClass:[NSDictionary class]] ? v[@"_value"] : nil;
+                if ([num isKindOfClass:[NSNumber class]]) {
+                    [arr addObject:num];
+                }
+            }
+        }
+        xpTable = [arr copy];
+    });
+    if (level >= 150) return 500000;
+    NSInteger idx = level - 1;
+    if (idx >= 0 && idx < (NSInteger)xpTable.count) {
+        return MAX(35, xpTable[(NSUInteger)idx].integerValue);
+    }
+    return MAX(100, level * level * 50);
+}
+
+- (void)awardOfflineMatchXP:(NSInteger)xpGained {
+    if (xpGained <= 0) return;
+    NSInteger mult = _xpBoostActive ? 3 : 1;
+    NSInteger total = _playerXP + xpGained * mult;
+    while (_playerLevel < 150) {
+        NSInteger req = AgarXPRequiredForNextLevel(_playerLevel);
+        if (total < req) break;
+        total -= req;
+        _playerLevel += 1;
+    }
+    _playerXP = total;
     [self save];
 }
 

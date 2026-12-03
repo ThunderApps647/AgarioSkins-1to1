@@ -260,34 +260,35 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         "setDirection (0x48fbc) nop raw facing overwrite",
     )
 
-    # Trampoline E (0x187880..0x1878b8): aim [cell+0x1c] along per-cell velocity while moving, preserve heading when stopped
+    # Trampoline E (0x187880..0x1878bc): aim [cell+0x1c] along per-cell velocity while moving, preserve heading when stopped
     cave_trampoline_e = (
         struct.pack(
-            "<IIIIIIIIIIIII",
+            "<IIIIIIIIIIIIII",
             0xFC024100,  # stur d0, [x8, #0x24]
+            0x39414269,  # ldrb w9, [x19, #0x50] (PlayerRecord.stopped)
+            0x35000189,  # cbnz w9, +0x30 (0x1001878b8 -> skip facing overwrite when joystick centered!)
             0x5E0C0401,  # mov s1, v0.s[1]
             0x1E210821,  # fmul s1, s1, s1
             0x1F000401,  # fmadd s1, s0, s0, s1
-            0x52824DE9,  # mov w9, #0x126f
-            0x72A75069,  # movk w9, #0x3a83, lsl #16
+            0x52A75069,  # movz w9, #0x3a83, lsl #16 (~0.001f float)
             0x1E270122,  # fmov s2, w9
             0x1E222020,  # fcmp s1, s2
-            0x540000A4,  # b.mi +0x14 (0x1001878b4 -> preserve angle when stopped)
+            0x540000A4,  # b.mi +0x14 (0x1001878b8 -> preserve angle on tiny vel)
             0x1E21C021,  # fsqrt s1, s1
             0x0E040421,  # dup v1.2s, v1.s[0]
             0x2E21FC00,  # fdiv v0.2s, v0.2s, v1.2s
             0xFC01C100,  # stur d0, [x8, #0x1c]
         )
-        + _encode_b(0x1001878B4, 0x10004FFD0)
+        + _encode_b(0x1001878B8, 0x10004FFD0)
     )
     expected_orig_e = struct.pack(
-        "<IIIIIIIIIIIIII",
+        "<IIIIIIIIIIIIIII",
         0x91002108, 0xC85F7D09, 0x91000529, 0xC80A7D09,
         0x35FFFFAA, 0x14000041, 0xD0017FC8, 0xF9439900,
         0x94837970, 0x94804237, 0xAA0003F5, 0xAA1403E0,
-        0x940000C1, 0xAA0003E1,
+        0x940000C1, 0xAA0003E1, 0x910003E0,
     )
-    _patch_bytes(data, 0x187880, expected_orig_e, cave_trampoline_e, "Trampoline E (0x187880) per-cell velocity aim")
+    _patch_bytes(data, 0x187880, expected_orig_e, cave_trampoline_e, "Trampoline E (0x187880) stopped-safe velocity aim")
 
     _patch_bytes(
         data,
@@ -615,28 +616,62 @@ def _compute_skin_border_rgb(img_path: Path) -> int:
         with Image.open(img_path) as im:
             rgba = im.convert("RGBA").resize((64, 64))
             px = rgba.load()
-            r_sum = g_sum = b_sum = w_sum = 0.0
+            rim_bins: dict[tuple[int, int, int], list[float]] = {}
+            body_bins: dict[tuple[int, int, int], list[float]] = {}
             for y in range(64):
                 for x in range(64):
                     dx = x - 31.5
                     dy = y - 31.5
                     d2 = dx * dx + dy * dy
-                    if d2 < 24.0 * 24.0 or d2 > 31.5 * 31.5:
+                    if d2 > 31.5 * 31.5:
                         continue
                     r, g, b, a = px[x, y]
                     if a < 128:
                         continue
                     sat = max(r, g, b) - min(r, g, b)
-                    w = 1.0 + (sat / 64.0)
-                    r_sum += r * w
-                    g_sum += g * w
-                    b_sum += b * w
-                    w_sum += w
-            if w_sum > 0.0:
-                # Agar.io darkens cell fill slightly for border outline (~0.80x)
-                r = max(0, min(255, int((r_sum / w_sum) * 0.82)))
-                g = max(0, min(255, int((g_sum / w_sum) * 0.82)))
-                b = max(0, min(255, int((b_sum / w_sum) * 0.82)))
+                    lum = max(r, g, b)
+                    if lum < 18:
+                        continue
+                    key = (r >> 4, g >> 4, b >> 4)
+                    w = 1.0 + (sat / 36.0) ** 1.4
+                    if d2 >= 21.0 * 21.0:
+                        ent = rim_bins.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+                        ent[0] += r * w
+                        ent[1] += g * w
+                        ent[2] += b * w
+                        ent[3] += w
+                    if sat >= 36:
+                        ent = body_bins.setdefault(key, [0.0, 0.0, 0.0, 0.0])
+                        ent[0] += r * w
+                        ent[1] += g * w
+                        ent[2] += b * w
+                        ent[3] += w
+            chosen = None
+            if rim_bins:
+                best_rim = max(rim_bins.values(), key=lambda v: v[3])
+                best_body = max(body_bins.values(), key=lambda v: v[3]) if body_bins else None
+                # If outer rim is dull grey/near-white but body has strong vibrant color, prefer vibrant body
+                rr, rg, rb = best_rim[0] / best_rim[3], best_rim[1] / best_rim[3], best_rim[2] / best_rim[3]
+                if (max(rr, rg, rb) - min(rr, rg, rb)) < 25 and best_body is not None:
+                    chosen = best_body
+                else:
+                    chosen = best_rim
+            elif body_bins:
+                chosen = max(body_bins.values(), key=lambda v: v[3])
+            if chosen and chosen[3] > 0.0:
+                r = int(chosen[0] / chosen[3])
+                g = int(chosen[1] / chosen[3])
+                b = int(chosen[2] / chosen[3])
+                # Slight rich border polish for very light tones without crushing midtones to mud
+                if max(r, g, b) > 220 and min(r, g, b) > 170:
+                    r, g, b = int(r * 0.85), int(g * 0.85), int(b * 0.85)
+                elif max(r, g, b) < 55:
+                    r = min(255, int(r * 1.35 + 16))
+                    g = min(255, int(g * 1.35 + 16))
+                    b = min(255, int(b * 1.35 + 16))
+                r = max(0, min(255, r))
+                g = max(0, min(255, g))
+                b = max(0, min(255, b))
                 return (r << 16) | (g << 8) | b
     except Exception:
         pass
@@ -976,36 +1011,41 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 continue
             dst = app_dir / img
             cache_src = official_cache_dir / img
+            copied_now = False
             if cache_src.is_file():
                 shutil.copy2(cache_src, dst)
                 _normalize_circular_skin_png(dst)
                 copied_cache += 1
-                if pid:
-                    bundled_map[pid] = img
-                    color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
+                copied_now = True
             elif gid is not None and int(gid) in orig_zip_map:
                 dst.write_bytes(orig_zip_map[int(gid)])
                 _normalize_circular_skin_png(dst)
                 copied_zip += 1
-                if pid:
-                    bundled_map[pid] = img
-                    color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
+                copied_now = True
             elif dst.is_file():
                 _normalize_circular_skin_png(dst)
-                if pid:
-                    bundled_map[pid] = img
-                    color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
+                copied_now = True
+
+            if copied_now and pid:
+                bundled_map[pid] = img
+                is_vet = ("veteran" in pid.lower())
+                bad_stock = cc_rgb in (None, 0x004F0F, 0x222222, 0x838383, 0x002C6C, 0x4E114E, 0x654217, 0x7C0001)
+                resolved_rgb = cc_rgb if (is_vet and cc_rgb is not None) else (_compute_skin_border_rgb(dst) if (not is_vet or bad_stock) else cc_rgb)
+                color_map[pid] = resolved_rgb
+                if isinstance(e.get("cellColor"), dict):
+                    e["cellColor"]["_value"] = f"0x{resolved_rgb:06X}00"
 
         with eq_plist.open("wb") as f:
             plistlib.dump(_sanitize_for_plist(entries), f, fmt=plistlib.FMT_BINARY)
 
-        # Also replace uses_spine in GameConfiguration.json & GameConfiguration.plist
+        # Also replace uses_spine & sync vibrant cellColors in GameConfiguration.json & GameConfiguration.plist
         game_cfg_path = app_dir / "GameConfiguration.json"
         if game_cfg_path.exists():
             gc_root = json.loads(game_cfg_path.read_text(encoding="utf-8"))
             gc_eq = gc_root.get("gameConfig", {}).get("Gameplay - Equippable Skins")
             if isinstance(gc_eq, list):
                 replaced_spine = 0
+                synced_colors = 0
                 for row in gc_eq:
                     if not isinstance(row, dict):
                         continue
@@ -1014,10 +1054,13 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                     if rimg == "uses_spine" and rpid in bundled_map and isinstance(row.get("image"), dict):
                         row["image"]["_value"] = bundled_map[rpid]
                         replaced_spine += 1
+                    if rpid in color_map and isinstance(row.get("cellColor"), dict):
+                        row["cellColor"]["_value"] = f"0x{color_map[rpid]:06X}00"
+                        synced_colors += 1
                 game_cfg_path.write_text(json.dumps(gc_root, separators=(",", ":")), encoding="utf-8")
                 with (app_dir / "GameConfiguration.plist").open("wb") as f:
                     plistlib.dump(_sanitize_for_plist(gc_root), f, fmt=plistlib.FMT_BINARY)
-                print(f"[skins] Replaced {replaced_spine} uses_spine entries with bundled PNG previews")
+                print(f"[skins] Replaced {replaced_spine} uses_spine entries & synced {synced_colors} skin cellColors")
 
     free_plist = app_dir / "Slice_Gameplay - Free Skins.plist"
     if free_plist.exists():
