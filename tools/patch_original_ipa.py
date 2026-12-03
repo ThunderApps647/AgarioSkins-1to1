@@ -410,21 +410,6 @@ def patch_offline_configs(app_dir: Path) -> None:
                                 inner[sk] = "YES"
                     else:
                         v["_value"] = "YES"
-
-    def _patch_token_periods(entries: list) -> None:
-        if not isinstance(entries, list) or not entries:
-            return
-        for row in entries:
-            if not isinstance(row, dict):
-                continue
-            rid = str(row.get("id", {}).get("_value", ""))
-            if rid == "default" or row is entries[-1]:
-                if isinstance(row.get("startsAt"), dict):
-                    row["startsAt"]["_value"] = "2020-01-01T00:00:00Z"
-                if isinstance(row.get("endsAt"), dict):
-                    row["endsAt"]["_value"] = "2099-12-31T23:59:59Z"
-                if isinstance(row.get("multiplier"), dict) and not row["multiplier"].get("_value"):
-                    row["multiplier"]["_value"] = 1
                 elif k == "botRelativeSizeAdvantage":
                     v["_value"] = 1.0
                 elif k == "maxDecayRateForPlayer":
@@ -453,6 +438,21 @@ def patch_offline_configs(app_dir: Path) -> None:
                     v["_value"] = "predator"
                 elif k in ("timeToDeployBlinderBots", "timeToSpawnBots"):
                     v["_value"] = 15
+
+    def _patch_token_periods(entries: list) -> None:
+        if not isinstance(entries, list) or not entries:
+            return
+        for row in entries:
+            if not isinstance(row, dict):
+                continue
+            rid = str(row.get("id", {}).get("_value", ""))
+            if rid == "default" or row is entries[-1]:
+                if isinstance(row.get("startsAt"), dict):
+                    row["startsAt"]["_value"] = "2020-01-01T00:00:00Z"
+                if isinstance(row.get("endsAt"), dict):
+                    row["endsAt"]["_value"] = "2099-12-31T23:59:59Z"
+                if isinstance(row.get("multiplier"), dict) and not row["multiplier"].get("_value"):
+                    row["multiplier"]["_value"] = 1
 
     pro_weights = {
         "predator": (7, "predator"),
