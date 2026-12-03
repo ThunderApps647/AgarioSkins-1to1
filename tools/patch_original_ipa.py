@@ -896,7 +896,7 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                     color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
 
         with eq_plist.open("wb") as f:
-            plistlib.dump(_sanitize_for_plist(eq_entries), f, fmt=plistlib.FMT_BINARY)
+            plistlib.dump(_sanitize_for_plist(entries), f, fmt=plistlib.FMT_BINARY)
 
         # Also replace uses_spine in GameConfiguration.json & GameConfiguration.plist
         game_cfg_path = app_dir / "GameConfiguration.json"
