@@ -313,6 +313,8 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         "890100b5880240f9080940f9e00314aa00013fd6e00314aafc0f849405000014"
         "000940fd015540fd00d4210e000900fd"
     )
+    def _enc_b_u32(from_va: int, to_va: int) -> int:
+        return 0x14000000 | (((to_va - from_va) >> 2) & 0x03FFFFFF)
     def _enc_bl(from_va: int, to_va: int) -> int:
         return 0x94000000 | (((to_va - from_va) >> 2) & 0x03FFFFFF)
     def _enc_cbz_x(reg: int, from_va: int, to_va: int) -> int:
@@ -335,7 +337,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         0x910003E2,                                # mov x2, sp
         _enc_bl(0x10004BF34, 0x10004C8F0),         # bl quadTreeUpdate
         0x910043FF,                                # add sp, sp, #0x10
-        _encode_b_u32(0x10004BF3C, 0x10004BF68),   # b 0x10004bf68
+        _enc_b_u32(0x10004BF3C, 0x10004BF68),      # b 0x10004bf68
     ]
     while len(qt_insns) < 28:
         qt_insns.append(0xD503201F)
