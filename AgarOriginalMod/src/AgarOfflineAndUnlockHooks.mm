@@ -182,6 +182,7 @@ static void AgarDismissLoadingIfPresent(id sm) {
     }
 }
 
+extern "C" void AgarKickMenuMainVisibleObj(id mm);
 static IMP gOrigOfflineOnGameOver = NULL;
 static IMP gOrigMenuPauseLeaveLobby = NULL;
 static IMP gOrigMenuPauseLeaveOffline = NULL;
