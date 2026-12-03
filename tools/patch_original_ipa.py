@@ -269,17 +269,25 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
     with eq_plist.open("rb") as f:
         entries = plistlib.load(f)
     copied = 0
+    bundled_map: dict[str, str] = {}
     for e in entries:
         gid = e.get("gameplayId", {}).get("_value")
         img = e.get("image", {}).get("_value")
+        pid = e.get("productId", {}).get("_value")
         if gid is None or not img:
             continue
         src = skins_dir / f"skin_{gid}.png"
         dst = app_dir / img
-        if src.is_file() and not dst.exists():
-            shutil.copy2(src, dst)
-            copied += 1
-    print(f"[skins] Bundled {copied} classic skin PNGs into {app_dir.name}")
+        if src.is_file():
+            if not dst.exists():
+                shutil.copy2(src, dst)
+                copied += 1
+            if pid:
+                bundled_map[str(pid)] = str(img)
+    map_plist = app_dir / "AgarBundledSkins.plist"
+    with map_plist.open("wb") as f:
+        plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
+    print(f"[skins] Bundled {copied} classic skin PNGs + wrote AgarBundledSkins.plist ({len(bundled_map)} entries)")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
