@@ -69,7 +69,7 @@ extern "C" void AgarApplyLiveCppConfig(void) {
         const char *modes[] = {"free_for_all", "free_for_all_burst", "battle_royale", "offline", "experimental"};
         for (const char *m : modes) {
             std::string modeStr(m);
-            AgarConfigValue *v = getGameplaySetting(cfgData, &modeStr, &keyBaseRad);
+            AgarConfigValue *v = getGameplaySetting(cfgData, &keyBaseRad, &modeStr);
             if (isMutableScalar(v)) {
                 v->f64 = startRad;
                 v->type = 2;
@@ -83,7 +83,7 @@ extern "C" void AgarApplyLiveCppConfig(void) {
             "Offline Quest TLE - Settings",
             "Offline Zen Mode - Settings",
         };
-        std::string kKey("key");
+        std::string colVal("value");
         std::string kMaxBots("maxBotsInArena");
         std::string kStartPop("startingPopulationSize");
         std::string kBotAdv("botRelativeSizeAdvantage");
@@ -91,22 +91,22 @@ extern "C" void AgarApplyLiveCppConfig(void) {
 
         for (const char *t : tables) {
             std::string tbl(t);
-            AgarConfigValue *vMax = getOfflineSetting(cfgData, &kMaxBots, &tbl, &kKey);
+            AgarConfigValue *vMax = getOfflineSetting(cfgData, &kMaxBots, &tbl, &colVal);
             if (isMutableScalar(vMax)) {
                 vMax->i64 = maxBots;
                 vMax->type = 1;
             }
-            AgarConfigValue *vPop = getOfflineSetting(cfgData, &kStartPop, &tbl, &kKey);
+            AgarConfigValue *vPop = getOfflineSetting(cfgData, &kStartPop, &tbl, &colVal);
             if (isMutableScalar(vPop)) {
                 vPop->i64 = startPop;
                 vPop->type = 1;
             }
-            AgarConfigValue *vAdv = getOfflineSetting(cfgData, &kBotAdv, &tbl, &kKey);
+            AgarConfigValue *vAdv = getOfflineSetting(cfgData, &kBotAdv, &tbl, &colVal);
             if (isMutableScalar(vAdv)) {
                 vAdv->f64 = botRelAdv;
                 vAdv->type = 2;
             }
-            AgarConfigValue *vDec = getOfflineSetting(cfgData, &kBotDecay, &tbl, &kKey);
+            AgarConfigValue *vDec = getOfflineSetting(cfgData, &kBotDecay, &tbl, &colVal);
             if (isMutableScalar(vDec)) {
                 vDec->f64 = 0.99922;
                 vDec->type = 2;
@@ -542,23 +542,34 @@ static void HookedControlsSetupControls(id self, SEL _cmd) {
 
 static void AgarFireMacroEjectOnce(id stateMachine) {
     AgarParityConfig *cfg = AgarParityConfig.shared;
-    NSInteger pulses = MAX(1, MIN(cfg.macroBurstCount, 6));
+    NSInteger pulses = MAX(1, MIN(cfg.macroBurstCount, 30));
     id cw = sActiveControlsWidget;
-    if (cw && sOrigControlsShootMass) {
-        for (NSInteger i = 0; i < pulses; i++) {
-            AgarClearShootCooldowns(cw);
-            ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
-        }
-    } else if (stateMachine) {
+    id arenaState = nil;
+    if (stateMachine) {
         SEL topSel = NSSelectorFromString(@"currentStateInstance");
         if ([stateMachine respondsToSelector:topSel]) {
-            id inst = ((id (*)(id, SEL))objc_msgSend)(stateMachine, topSel);
-            SEL onShootSel = NSSelectorFromString(@"onShoot");
-            if (inst && [inst respondsToSelector:onShootSel]) {
-                for (NSInteger i = 0; i < pulses; i++) {
-                    ((void (*)(id, SEL))objc_msgSend)(inst, onShootSel);
-                }
+            arenaState = ((id (*)(id, SEL))objc_msgSend)(stateMachine, topSel);
+        }
+    }
+    SEL onShootSel = NSSelectorFromString(@"onShoot");
+    BOOL hasArenaOnShoot = (arenaState && [arenaState respondsToSelector:onShootSel]);
+
+    if (cw && sOrigControlsShootMass) {
+        AgarClearShootCooldowns(cw);
+        ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
+        if (hasArenaOnShoot) {
+            for (NSInteger i = 1; i < pulses; i++) {
+                ((void (*)(id, SEL))objc_msgSend)(arenaState, onShootSel);
             }
+        } else {
+            for (NSInteger i = 1; i < pulses; i++) {
+                AgarClearShootCooldowns(cw);
+                ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
+            }
+        }
+    } else if (hasArenaOnShoot) {
+        for (NSInteger i = 0; i < pulses; i++) {
+            ((void (*)(id, SEL))objc_msgSend)(arenaState, onShootSel);
         }
     }
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
@@ -576,7 +587,7 @@ static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
     }
     static CFTimeInterval sLastMacroFire = 0.0;
     CFTimeInterval now = CACurrentMediaTime();
-    double intervalSec = MAX(15, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
+    double intervalSec = MAX(5, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
     if (now - sLastMacroFire < intervalSec) return;
     sLastMacroFire = now;
 
@@ -597,7 +608,7 @@ static void HookedControlsShootMass(id self, SEL _cmd) {
 
     if (sInBurst) return;
 
-    NSInteger burst = cfg.macroEnabled ? MAX(1, MIN(cfg.macroBurstCount, 20)) : 1;
+    NSInteger burst = cfg.macroEnabled ? MAX(1, MIN(cfg.macroBurstCount, 30)) : 1;
 
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
@@ -606,7 +617,7 @@ static void HookedControlsShootMass(id self, SEL _cmd) {
 
     if (!cfg.macroEnabled || burst <= 1) return;
 
-    NSInteger intervalMs = MAX(15, MIN(cfg.macroIntervalMs, 250));
+    NSInteger intervalMs = MAX(5, MIN(cfg.macroIntervalMs, 250));
     __weak id weakSelf = self;
     for (NSInteger i = 1; i < burst; i++) {
         dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * intervalMs) * NSEC_PER_MSEC);
@@ -634,7 +645,7 @@ static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     ((void (*)(id, SEL, float))sOrigOfflineArenaUpdate)(self, _cmd, dt);
 }
 
-static NSString *AgarCustomBotNameForSeed(uintptr_t seed, const void *cellState) {
+static NSString *AgarCustomBotNameForOwner(uint32_t ownerId, NSString *origName) {
     static NSArray<NSString *> *names = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -648,11 +659,7 @@ static NSString *AgarCustomBotNameForSeed(uintptr_t seed, const void *cellState)
             @"TyT", @"W = Team", @"Split Me", @"Tiny", @"King", @"Noob"
         ];
     });
-    uint32_t h = (uint32_t)((seed >> 4) ^ (seed >> 13));
-    if (cellState) {
-        const uint32_t *u = (const uint32_t *)cellState;
-        h ^= u[0] * 2654435761U;
-    }
+    uint32_t h = (ownerId != 0) ? (ownerId * 2654435761U) : (uint32_t)[origName hash];
     return names[h % names.count];
 }
 
@@ -684,7 +691,12 @@ static id HookedSoftBodyCellInit(id self,
         BOOL isMyNick = (cfgNick.length > 0 && [name isEqualToString:cfgNick]) ||
                         (udNick.length > 0 && [name isEqualToString:udNick]);
         if (!isMyNick) {
-            name = AgarCustomBotNameForSeed((uintptr_t)cellState ^ (uintptr_t)(__bridge void *)self, cellState);
+            uint32_t ownerId = 0;
+            if (cellState) {
+                const uint32_t *ownerPtr = *(const uint32_t * const *)((const uint8_t *)cellState + 0x40);
+                if (ownerPtr) ownerId = *ownerPtr;
+            }
+            name = AgarCustomBotNameForOwner(ownerId, name);
         }
     }
     return ((id (*)(id, SEL, const void *, NSString *, BOOL, BOOL, BOOL, BOOL))sOrigSoftBodyCellInit)(
@@ -756,10 +768,7 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
 @interface AgarModMenuController : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) UIButton *floatingButton;
 @property (nonatomic, strong) UIButton *macroButton;
-@property (nonatomic, strong) UIButton *emoteButton;
-@property (nonatomic, strong) UIView *emoteBar;
 @property (nonatomic, assign) BOOL macroButtonUserPositioned;
-@property (nonatomic, assign) BOOL emoteButtonUserPositioned;
 @property (nonatomic, strong) NSTimer *macroFireTimer;
 @property (nonatomic, strong) NSTimer *hudVisibilityTimer;
 @property (nonatomic, strong) UIView *backdropView;
@@ -892,6 +901,27 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     }
 }
 
+static CGFloat AgarHudUiScale(CGSize size) {
+    CGFloat w = MAX(size.width, 1.0);
+    CGFloat h = MAX(size.height, 1.0);
+    BOOL isPhone = (UI_USER_INTERFACE_IDIOM() != UIUserInterfaceIdiomPad);
+    CGFloat s = isPhone ? MIN(h / 320.0, w / 480.0) : (h / 400.0);
+    return MAX(0.5, s);
+}
+
+static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
+    CGFloat s = AgarHudUiScale(win.bounds.size);
+    CGFloat side = 65.0 * s;
+    UIEdgeInsets safe = UIEdgeInsetsZero;
+    if (@available(iOS 11.0, *)) safe = win.safeAreaInsets;
+    CGFloat lead = MAX(0.0, safe.left - 6.0);
+    CGFloat trail = MAX(0.0, safe.right - 6.0);
+    CGFloat sceneW = MAX(1.0, win.bounds.size.width - lead - trail);
+    CGFloat cx = lead + sceneW * 0.863 - side * 1.05;
+    CGFloat cy = (win.bounds.size.height - 40.0 * s) - side * 1.10;
+    return CGRectMake(cx - side * 0.5, cy - side * 0.5, side, side);
+}
+
 - (void)attachIfNeeded {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindow *win = [self activeKeyWindow];
@@ -917,16 +947,25 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 
         if (!self.macroButton) {
             UIButton *mbtn = [UIButton buttonWithType:UIButtonTypeCustom];
-            CGFloat defX = MAX(16.0, win.bounds.size.width - 102.0);
-            CGFloat defY = MAX(90.0, win.bounds.size.height - 196.0);
-            mbtn.frame = CGRectMake(defX, defY, 64, 64);
-            mbtn.layer.cornerRadius = 32;
-            mbtn.layer.borderWidth = 2.5;
-            mbtn.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.55 alpha:0.95].CGColor;
-            mbtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.14 blue:0.10 alpha:0.82];
-            mbtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
-            [mbtn setTitle:@"MACRO" forState:UIControlStateNormal];
-            [mbtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            mbtn.frame = AgarDefaultMacroButtonFrame(win);
+            mbtn.backgroundColor = [UIColor clearColor];
+            mbtn.layer.borderWidth = 0.0;
+            mbtn.layer.cornerRadius = 0.0;
+            NSString *heicPath = [[NSBundle mainBundle] pathForResource:@"AgarMacroButton" ofType:@"heic"];
+            UIImage *macroImg = heicPath.length ? [UIImage imageWithContentsOfFile:heicPath] : [UIImage imageNamed:@"AgarMacroButton.heic"];
+            if (macroImg) {
+                [mbtn setImage:macroImg forState:UIControlStateNormal];
+                mbtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                mbtn.adjustsImageWhenHighlighted = NO;
+            } else {
+                mbtn.layer.cornerRadius = mbtn.frame.size.width * 0.5;
+                mbtn.layer.borderWidth = 2.0;
+                mbtn.layer.borderColor = [UIColor colorWithRed:0.20 green:0.88 blue:0.55 alpha:0.95].CGColor;
+                mbtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.14 blue:0.10 alpha:0.82];
+                mbtn.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+                [mbtn setTitle:@"MACRO" forState:UIControlStateNormal];
+                [mbtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            }
             mbtn.exclusiveTouch = NO;
             mbtn.layer.zPosition = 99998;
             mbtn.hidden = YES;
@@ -940,93 +979,16 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
             self.macroButton = mbtn;
         }
 
-        if (!self.emoteButton) {
-            UIButton *ebtn = [UIButton buttonWithType:UIButtonTypeCustom];
-            CGFloat defX = MAX(16.0, win.bounds.size.width - 168.0);
-            CGFloat defY = MAX(90.0, win.bounds.size.height - 191.0);
-            ebtn.frame = CGRectMake(defX, defY, 54, 54);
-            ebtn.layer.cornerRadius = 27;
-            ebtn.layer.borderWidth = 2.0;
-            ebtn.layer.borderColor = [UIColor colorWithRed:0.95 green:0.75 blue:0.20 alpha:0.95].CGColor;
-            ebtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.10 blue:0.05 alpha:0.84];
-            UIImage *btnImg = [UIImage imageNamed:@"emoji_flash_tongue.png"];
-            if (btnImg) {
-                [ebtn setImage:btnImg forState:UIControlStateNormal];
-                ebtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
-                ebtn.imageEdgeInsets = UIEdgeInsetsMake(8, 8, 8, 8);
-            } else {
-                ebtn.titleLabel.font = [UIFont boldSystemFontOfSize:22];
-                [ebtn setTitle:@"😜" forState:UIControlStateNormal];
-            }
-            ebtn.layer.zPosition = 99998;
-            ebtn.hidden = YES;
-
-            [ebtn addTarget:self action:@selector(onToggleEmoteMenu) forControlEvents:UIControlEventTouchUpInside];
-            UIPanGestureRecognizer *epan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleEmoteDrag:)];
-            [ebtn addGestureRecognizer:epan];
-            self.emoteButton = ebtn;
-        }
-
-        if (!self.emoteBar) {
-            UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 260, 50)];
-            bar.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.14 alpha:0.94];
-            bar.layer.cornerRadius = 25;
-            bar.layer.borderWidth = 1.5;
-            bar.layer.borderColor = [UIColor colorWithRed:0.95 green:0.75 blue:0.20 alpha:0.90].CGColor;
-            bar.layer.zPosition = 99998;
-            bar.hidden = YES;
-
-            NSArray<NSDictionary *> *emotes = @[
-                @{@"id": @"emoji_default", @"img": @"emoji_flash_tongue.png", @"title": @"😜"},
-                @{@"id": @"emoji_scared",  @"img": @"emoji_scared.png",       @"title": @"😱"},
-                @{@"id": @"emoji_poop",    @"img": @"emoji_poop.png",         @"title": @"💩"},
-                @{@"id": @"emoji_cyber",   @"img": @"emoji_cyber.png",        @"title": @"🤖"},
-                @{@"id": @"emoji_grinch",  @"img": @"emoji_grinch.png",       @"title": @"😈"}
-            ];
-            for (NSUInteger i = 0; i < emotes.count; i++) {
-                UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-                b.frame = CGRectMake(10.0 + i * 48.0, 5.0, 40.0, 40.0);
-                b.tag = (NSInteger)i;
-                UIImage *eImg = [UIImage imageNamed:emotes[i][@"img"]];
-                if (eImg) {
-                    [b setImage:eImg forState:UIControlStateNormal];
-                    b.imageView.contentMode = UIViewContentModeScaleAspectFit;
-                    b.imageEdgeInsets = UIEdgeInsetsMake(3, 3, 3, 3);
-                } else {
-                    b.titleLabel.font = [UIFont systemFontOfSize:24];
-                    [b setTitle:emotes[i][@"title"] forState:UIControlStateNormal];
-                }
-                [b addTarget:self action:@selector(onSelectEmote:) forControlEvents:UIControlEventTouchUpInside];
-                [bar addSubview:b];
-            }
-            self.emoteBar = bar;
-        }
-
         if (self.macroButton.superview != win) {
             [win addSubview:self.macroButton];
         }
-        if (self.emoteButton.superview != win) {
-            [win addSubview:self.emoteButton];
-        }
-        if (self.emoteBar.superview != win) {
-            [win addSubview:self.emoteBar];
-        }
         if (!self.macroButtonUserPositioned) {
-            CGFloat defX = MAX(16.0, win.bounds.size.width - 102.0);
-            CGFloat defY = MAX(90.0, win.bounds.size.height - 196.0);
-            self.macroButton.frame = CGRectMake(defX, defY, 64, 64);
-        }
-        if (!self.emoteButtonUserPositioned) {
-            CGFloat defX = MAX(16.0, win.bounds.size.width - 168.0);
-            CGFloat defY = MAX(90.0, win.bounds.size.height - 191.0);
-            self.emoteButton.frame = CGRectMake(defX, defY, 54, 54);
+            self.macroButton.frame = AgarDefaultMacroButtonFrame(win);
         }
 
         if (self.floatingButton.superview != win) {
             [win addSubview:self.floatingButton];
         }
-        [win bringSubviewToFront:self.emoteButton];
-        [win bringSubviewToFront:self.emoteBar];
         [win bringSubviewToFront:self.macroButton];
         [win bringSubviewToFront:self.floatingButton];
         if (self.backdropView && self.backdropView.superview == win) {
@@ -1067,8 +1029,9 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     CGPoint center = CGPointMake(self.macroButton.center.x + delta.x,
                                  self.macroButton.center.y + delta.y);
     CGRect bounds = win.bounds;
-    center.x = MAX(34, MIN(bounds.size.width - 34, center.x));
-    center.y = MAX(48, MIN(bounds.size.height - 34, center.y));
+    CGFloat half = self.macroButton.bounds.size.width * 0.5;
+    center.x = MAX(half, MIN(bounds.size.width - half, center.x));
+    center.y = MAX(MAX(48.0, half), MIN(bounds.size.height - half, center.y));
     self.macroButton.center = center;
     self.macroButtonUserPositioned = YES;
     [pan setTranslation:CGPointZero inView:win];
@@ -1086,12 +1049,14 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onMacroButtonDown {
     AgarParityConfig *cfg = AgarParityConfig.shared;
     if (!cfg.macroEnabled) return;
-    self.macroButton.backgroundColor = [UIColor colorWithRed:0.14 green:0.55 blue:0.32 alpha:0.95];
-    self.macroButton.transform = CGAffineTransformMakeScale(0.93, 0.93);
+    [UIView animateWithDuration:0.08 animations:^{
+        self.macroButton.transform = CGAffineTransformMakeScale(1.15, 1.15);
+        self.macroButton.alpha = 0.65;
+    }];
     AgarFireMacroEjectOnce([self currentGameStateMachine]);
 
     [self.macroFireTimer invalidate];
-    NSTimeInterval interval = MAX(10, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
+    NSTimeInterval interval = MAX(5, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
     self.macroFireTimer = [NSTimer scheduledTimerWithTimeInterval:interval
                                                             target:self
                                                           selector:@selector(onMacroFireTick:)
@@ -1103,61 +1068,10 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onMacroButtonUp {
     [self.macroFireTimer invalidate];
     self.macroFireTimer = nil;
-    self.macroButton.backgroundColor = [UIColor colorWithRed:0.06 green:0.14 blue:0.10 alpha:0.82];
-    self.macroButton.transform = CGAffineTransformIdentity;
-}
-
-- (void)handleEmoteDrag:(UIPanGestureRecognizer *)pan {
-    UIWindow *win = self.emoteButton.window;
-    if (!win) return;
-    CGPoint delta = [pan translationInView:win];
-    CGPoint center = CGPointMake(self.emoteButton.center.x + delta.x,
-                                 self.emoteButton.center.y + delta.y);
-    CGRect bounds = win.bounds;
-    center.x = MAX(30, MIN(bounds.size.width - 30, center.x));
-    center.y = MAX(48, MIN(bounds.size.height - 30, center.y));
-    self.emoteButton.center = center;
-    self.emoteButtonUserPositioned = YES;
-    [pan setTranslation:CGPointZero inView:win];
-}
-
-- (void)onToggleEmoteMenu {
-    if (!self.emoteBar || !self.emoteButton) return;
-    self.emoteBar.hidden = !self.emoteBar.hidden;
-    if (!self.emoteBar.hidden && self.emoteButton.window) {
-        CGRect wb = self.emoteButton.window.bounds;
-        CGFloat bw = 260.0;
-        CGFloat bh = 50.0;
-        CGFloat bx = MAX(12.0, MIN(wb.size.width - bw - 12.0, self.emoteButton.center.x - bw * 0.5));
-        CGFloat by = MAX(60.0, self.emoteButton.frame.origin.y - bh - 10.0);
-        self.emoteBar.frame = CGRectMake(bx, by, bw, bh);
-        [self.emoteButton.window bringSubviewToFront:self.emoteBar];
-    }
-}
-
-- (void)onSelectEmote:(UIButton *)sender {
-    static NSArray<NSString *> *emoteIds = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        emoteIds = @[@"emoji_default", @"emoji_scared", @"emoji_poop", @"emoji_cyber", @"emoji_grinch"];
-    });
-    NSInteger idx = sender.tag;
-    if (idx < 0 || idx >= (NSInteger)emoteIds.count) return;
-    NSString *emojiId = emoteIds[(NSUInteger)idx];
-    self.emoteBar.hidden = YES;
-
-    id arena = sActiveArenaView;
-    if (!arena) return;
-    uint32_t ownerId = 0;
-    Ivar ownIvar = class_getInstanceVariable([arena class], "_myCellOwnerId");
-    if (ownIvar) {
-        ownerId = *((uint32_t *)((uint8_t *)(__bridge void *)arena + ivar_getOffset(ownIvar)));
-    }
-    SEL qSel = NSSelectorFromString(@"queueOwnerIdDisplayingEmoji:emojiId:");
-    if ([arena respondsToSelector:qSel]) {
-        std::string cppId(emojiId.UTF8String);
-        ((void (*)(id, SEL, unsigned int, const void *))objc_msgSend)(arena, qSel, ownerId, &cppId);
-    }
+    [UIView animateWithDuration:0.08 animations:^{
+        self.macroButton.transform = CGAffineTransformIdentity;
+        self.macroButton.alpha = 1.0;
+    }];
 }
 
 - (void)updateMacroButtonVisibility {
@@ -1175,28 +1089,17 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
         }
     }
     BOOL showMacro = (inArena && AgarParityConfig.shared.macroEnabled);
-    BOOL showEmote = (inArena && AgarParityConfig.shared.unlockAllEmojis);
     if (!showMacro && self.macroFireTimer) {
         [self onMacroButtonUp];
     }
     self.macroButton.hidden = !showMacro;
-    if (self.emoteButton) self.emoteButton.hidden = !showEmote;
-    if (!showEmote && self.emoteBar) self.emoteBar.hidden = YES;
 
     if (showMacro && !self.macroButtonUserPositioned && self.macroButton.window) {
-        CGRect b = self.macroButton.window.bounds;
-        CGFloat defX = MAX(16.0, b.size.width - 102.0);
-        CGFloat defY = MAX(90.0, b.size.height - 196.0);
-        if (fabs(self.macroButton.frame.origin.x - defX) > 2.0 || fabs(self.macroButton.frame.origin.y - defY) > 2.0) {
-            self.macroButton.frame = CGRectMake(defX, defY, 64, 64);
-        }
-    }
-    if (showEmote && !self.emoteButtonUserPositioned && self.emoteButton.window) {
-        CGRect b = self.emoteButton.window.bounds;
-        CGFloat defX = MAX(16.0, b.size.width - 168.0);
-        CGFloat defY = MAX(90.0, b.size.height - 191.0);
-        if (fabs(self.emoteButton.frame.origin.x - defX) > 2.0 || fabs(self.emoteButton.frame.origin.y - defY) > 2.0) {
-            self.emoteButton.frame = CGRectMake(defX, defY, 54, 54);
+        CGRect targetFrame = AgarDefaultMacroButtonFrame(self.macroButton.window);
+        if (fabs(self.macroButton.frame.origin.x - targetFrame.origin.x) > 2.0 ||
+            fabs(self.macroButton.frame.origin.y - targetFrame.origin.y) > 2.0 ||
+            fabs(self.macroButton.frame.size.width - targetFrame.size.width) > 2.0) {
+            self.macroButton.frame = targetFrame;
         }
     }
 }
@@ -1478,8 +1381,8 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     [stack addArrangedSubview:[self sectionLabel:@"MACRO & UNLOCKS"]];
     [stack addArrangedSubview:[self toggleRowWithTitle:@"Macro Eject Burst" isOn:cfg.macroEnabled action:@selector(onToggleMacro:)]];
     UILabel *l5 = nil, *l6 = nil;
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Burst Count" min:1 max:16 value:cfg.macroBurstCount valueLabel:&l5 action:@selector(onBurstCount:)]];
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Interval (ms)" min:20 max:150 value:cfg.macroIntervalMs valueLabel:&l6 action:@selector(onIntervalMs:)]];
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Burst Count" min:1 max:30 value:cfg.macroBurstCount valueLabel:&l5 action:@selector(onBurstCount:)]];
+    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Interval (ms)" min:5 max:120 value:cfg.macroIntervalMs valueLabel:&l6 action:@selector(onIntervalMs:)]];
     self.burstLabel = l5;
     self.intervalLabel = l6;
 

@@ -154,7 +154,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         struct.pack(
             "<IIIII",
             0x39414408,  # ldrb w8, [x0, #0x51]
-            0x7100191F,  # cmp w8, #6
+            0x7100791F,  # cmp w8, #30
             0x54000042,  # b.hs +8 (0x1001877f0)
             0x11000508,  # add w8, w8, #1
             0x39014408,  # strb w8, [x0, #0x51]
@@ -162,7 +162,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         + _encode_b(0x1001877F4, 0x100049640)
     )
     expected_orig_a = struct.pack("<IIIIII", 0xA9087BFD, 0x910203FD, 0xAA0803F3, 0x39405C28, 0x13001D09, 0xF940042A)
-    _patch_bytes(data, 0x1877E0, expected_orig_a, cave_trampoline_a, "Trampoline A (0x1877e0) macro shot queue counter")
+    _patch_bytes(data, 0x1877E0, expected_orig_a, cave_trampoline_a, "Trampoline A (0x1877e0) macro shot queue counter (cap=30)")
 
     _patch_bytes(
         data,
@@ -373,41 +373,85 @@ def patch_offline_configs(app_dir: Path) -> None:
 
 
 def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    official_cache_dir = Path(r"c:\Users\Hudson\Downloads\io game recovery\official_skins_cache")
+    orig_skins_zip = repo_root / "Build" / "orig_skins.zip"
+
+    orig_zip_map: dict[int, bytes] = {}
+    if orig_skins_zip.is_file():
+        with zipfile.ZipFile(orig_skins_zip, "r") as zf:
+            for n in zf.namelist():
+                bn = Path(n).name
+                if bn.startswith("skin_") and bn.endswith(".png"):
+                    try:
+                        orig_zip_map[int(bn[5:-4])] = zf.read(n)
+                    except ValueError:
+                        pass
+
+    bundled_map: dict[str, str] = {}
+    copied_cache = 0
+    copied_zip = 0
+
     eq_plist = app_dir / "Slice_Gameplay - Equippable Skins.plist"
-    if eq_plist.exists() and skins_dir.is_dir():
+    if eq_plist.exists():
         with eq_plist.open("rb") as f:
             entries = plistlib.load(f)
-        copied = 0
-        bundled_map: dict[str, str] = {}
         for e in entries:
             gid = e.get("gameplayId", {}).get("_value")
-            img = e.get("image", {}).get("_value")
-            pid = e.get("productId", {}).get("_value")
-            if gid is None or not img:
+            img = str(e.get("image", {}).get("_value", ""))
+            pid = str(e.get("productId", {}).get("_value", ""))
+            if not img or not img.lower().endswith(".png") or img.startswith("grey_"):
                 continue
-            src = skins_dir / f"skin_{gid}.png"
             dst = app_dir / img
-            if src.is_file():
-                if not dst.exists():
-                    shutil.copy2(src, dst)
-                    copied += 1
+            cache_src = official_cache_dir / img
+            if cache_src.is_file():
+                shutil.copy2(cache_src, dst)
+                copied_cache += 1
                 if pid:
-                    bundled_map[str(pid)] = str(img)
-        map_plist = app_dir / "AgarBundledSkins.plist"
-        with map_plist.open("wb") as f:
-            plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
-        print(f"[skins] Bundled {copied} classic skin PNGs + wrote AgarBundledSkins.plist ({len(bundled_map)} entries)")
+                    bundled_map[pid] = img
+            elif gid is not None and int(gid) in orig_zip_map:
+                dst.write_bytes(orig_zip_map[int(gid)])
+                copied_zip += 1
+                if pid:
+                    bundled_map[pid] = img
 
-    # Bundle fallback emoji PNGs so every emoji product renders visibly offline
+    free_plist = app_dir / "Slice_Gameplay - Free Skins.plist"
+    if free_plist.exists():
+        with free_plist.open("rb") as f:
+            free_entries = plistlib.load(f)
+        for e in free_entries:
+            img = str(e.get("image", {}).get("_value", ""))
+            sid = str(e.get("id", {}).get("_value", ""))
+            if not img or not img.lower().endswith(".png") or img.startswith("grey_"):
+                continue
+            dst = app_dir / img
+            cache_src = official_cache_dir / img
+            if cache_src.is_file():
+                shutil.copy2(cache_src, dst)
+                copied_cache += 1
+                if sid:
+                    bundled_map[sid] = img
+
+    map_plist = app_dir / "AgarBundledSkins.plist"
+    with map_plist.open("wb") as f:
+        plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
+    print(f"[skins] Bundled {copied_cache} official cache PNGs + {copied_zip} orig_zip fallbacks -> AgarBundledSkins.plist ({len(bundled_map)} entries)")
+
+    # Bundle multi-scale fallback emoji PNGs so every emoji sprite matches resourcePacksConfig scales cleanly
     vp_plist = app_dir / "Slice_Visual - Products.plist"
     if vp_plist.exists():
-        tongue_src = app_dir / "emoji_flash_tongue-hd.png"
-        if not tongue_src.is_file():
-            tongue_src = app_dir / "emoji_flash_tongue.png"
-        scared_src = app_dir / "emoji_scared-hd.png"
-        if not scared_src.is_file():
-            scared_src = app_dir / "emoji_scared.png"
-        if tongue_src.is_file() and scared_src.is_file():
+        variants = ("", "-hd", "-ipad", "-ipadhd")
+        src_sets = []
+        for base in ("emoji_flash_tongue", "emoji_scared"):
+            pair = {}
+            for suf in variants:
+                p = app_dir / f"{base}{suf}.png"
+                if p.is_file():
+                    pair[suf] = p
+            if pair:
+                src_sets.append(pair)
+
+        if src_sets:
             with vp_plist.open("rb") as f:
                 vp_entries = plistlib.load(f)
             emoji_copied = 0
@@ -417,12 +461,18 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 vs = str(e.get("visualSource", {}).get("_value", ""))
                 if not pid.startswith("emoji_") or not vs.lower().endswith(".png"):
                     continue
-                dst = app_dir / vs
-                if not dst.exists():
-                    shutil.copy2(tongue_src if (idx % 2 == 0) else scared_src, dst)
-                    emoji_copied += 1
+                stem = vs[:-4]
+                chosen = src_sets[idx % len(src_sets)]
+                for suf in variants:
+                    src = chosen.get(suf) or chosen.get("")
+                    if not src:
+                        continue
+                    dst = app_dir / f"{stem}{suf}.png"
+                    if not dst.exists():
+                        shutil.copy2(src, dst)
+                        emoji_copied += 1
                 idx += 1
-            print(f"[emojis] Bundled {emoji_copied} fallback emoji PNGs from local sprites")
+            print(f"[emojis] Bundled {emoji_copied} multi-scale fallback emoji PNGs from local sprites")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
@@ -450,6 +500,12 @@ def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
         frameworks_dir.mkdir(exist_ok=True)
         shutil.copy2(dylib_path, frameworks_dir / "libAgarParity.dylib")
         print(f"[dylib] Copied {dylib_path.name} -> Frameworks/libAgarParity.dylib")
+
+        repo_root = Path(__file__).resolve().parent.parent
+        macro_heic = repo_root / "Assets.xcassets" / "macro.imageset" / "Image Asset.heic"
+        if macro_heic.is_file():
+            shutil.copy2(macro_heic, staged_app / "AgarMacroButton.heic")
+            print("[assets] Copied Swift parity macro icon -> AgarMacroButton.heic")
 
         exe_path = staged_app / "agar.io"
         inject_load_dylib(exe_path)
