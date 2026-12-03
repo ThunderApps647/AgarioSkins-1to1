@@ -99,33 +99,133 @@ def inject_load_dylib(binary_path: Path, dylib_install_name: str = "@rpath/libAg
     print(f"[macho] Injected {dylib_install_name} before LC_CODE_SIGNATURE={code_sig_offset is not None} (cmdsize={cmdsize}, free_pad_before={free_pad}, ncmds={ncmds+1})")
 
 
+def _encode_b(src_va: int, dst_va: int) -> bytes:
+    delta = dst_va - src_va
+    if delta % 4 != 0:
+        raise ValueError(f"Unaligned branch offset {src_va:#x} -> {dst_va:#x}")
+    imm26 = delta // 4
+    if not -(1 << 25) <= imm26 < (1 << 25):
+        raise ValueError(f"Branch out of range {src_va:#x} -> {dst_va:#x}")
+    return struct.pack("<I", 0x14000000 | (imm26 & 0x03FFFFFF))
+
+
+def _patch_bytes(data: bytearray, off: int, expected: bytes, replacement: bytes, label: str) -> None:
+    cur = bytes(data[off : off + len(expected)])
+    if cur == replacement:
+        print(f"[patch] {label} already patched")
+    elif cur == expected:
+        data[off : off + len(replacement)] = replacement
+        print(f"[patch] {label}")
+    else:
+        raise RuntimeError(f"Unexpected bytes at 0x{off:x} ({label}): {cur.hex()} != expected {expected.hex()}")
+
+
 def patch_offline_binary_guards(binary_path: Path) -> None:
-    """Patch sub_1001A0F54 -> mov w0, #0; ret and bypass GameConfiguration/ValueMap decrypt @ 0x1c42e4."""
+    """Patch offline guards, asset cache lookup, macro queue trampolines, and setTexture nil guard."""
     data = bytearray(binary_path.read_bytes())
 
-    off = 0x1A0F54
-    expected_prologue = struct.pack("<II", 0xA9BE4FF4, 0xA9017BFD)
-    patched_stub = struct.pack("<II", 0x52800000, 0xD65F03C0)
-    current = bytes(data[off : off + 8])
-    if current == patched_stub:
-        print("[patch] sub_1001A0F54 already patched")
-    elif current == expected_prologue:
-        data[off : off + 8] = patched_stub
-        print("[patch] Patched sub_1001A0F54 (0x1a0f54) -> mov w0, #0; ret")
-    else:
-        raise RuntimeError(f"Unexpected bytes at 0x{off:x}: {current.hex()}")
+    _patch_bytes(
+        data,
+        0x1A0F54,
+        struct.pack("<II", 0xA9BE4FF4, 0xA9017BFD),
+        struct.pack("<II", 0x52800000, 0xD65F03C0),
+        "sub_1001A0F54 (0x1a0f54) -> mov w0, #0; ret",
+    )
 
-    dec_off = 0x1C42E4
-    expected_dec = struct.pack("<I", 0x910143E0)  # add x0, sp, #0x50
-    bypass_dec = struct.pack("<I", 0x1400000F)    # b #0x1001c4320
-    cur_dec = bytes(data[dec_off : dec_off + 4])
-    if cur_dec == bypass_dec:
-        print("[patch] 0x1c42e4 decrypt bypass already patched")
-    elif cur_dec == expected_dec:
-        data[dec_off : dec_off + 4] = bypass_dec
-        print("[patch] Patched 0x1c42e4 -> b #0x1001c4320 (plain plist loader)")
-    else:
-        raise RuntimeError(f"Unexpected bytes at 0x{dec_off:x}: {cur_dec.hex()}")
+    _patch_bytes(
+        data,
+        0x1C42E4,
+        struct.pack("<I", 0x910143E0),  # add x0, sp, #0x50
+        struct.pack("<I", 0x1400000F),  # b #0x1001c4320
+        "0x1c42e4 -> b #0x1001c4320 (plain plist loader)",
+    )
+
+    # 1. CacheManager::getCachedAsset (0x1877D4) -> return {(void*)1, nullptr} so all 7 asset loaders use CCTextureCache
+    _patch_bytes(
+        data,
+        0x1877D4,
+        struct.pack("<III", 0xD10243FF, 0xA90657F6, 0xA9074FF4),
+        struct.pack("<III", 0xD2800029, 0xA9007D09, 0xD65F03C0),
+        "CacheManager::getCachedAsset (0x1877d4) -> return hit stub",
+    )
+
+    # 2. Dead body of 0x1877D4 (0x1877E0..0x187858): 3 trampolines (original code cave check)
+    cave_trampoline_a = (
+        struct.pack(
+            "<IIIII",
+            0x39414408,  # ldrb w8, [x0, #0x51]
+            0x7100191F,  # cmp w8, #6
+            0x54000042,  # b.hs +8 (0x1001877f0)
+            0x11000508,  # add w8, w8, #1
+            0x39014408,  # strb w8, [x0, #0x51]
+        )
+        + _encode_b(0x1001877F4, 0x100049640)
+    )
+    expected_orig_a = struct.pack("<IIIIII", 0xA9804FF4, 0x910203FD, 0xAA0803F3, 0x39405C28, 0x12001D09, 0xF940042A)
+    _patch_bytes(data, 0x1877E0, expected_orig_a, cave_trampoline_a, "Trampoline A (0x1877e0) macro shot queue counter")
+
+    _patch_bytes(
+        data,
+        0x49638,
+        struct.pack("<I", 0x52800028),  # mov w8, #1
+        _encode_b(0x100049638, 0x1001877E0),
+        "ShootMass lambda (0x49638) -> Trampoline A",
+    )
+
+    cave_trampoline_b = (
+        struct.pack(
+            "<IIIIIIII",
+            0xA9402A69,  # ldp x9, x10, [x19]
+            0xEB0A013F,  # cmp x9, x10
+            0x54000120,  # b.eq +0x24 (0x10018782c)
+            0x39414668,  # ldrb w8, [x19, #0x51]
+            0x340000E8,  # cbz w8, +0x1c (0x10018782c)
+            0x51000508,  # sub w8, w8, #1
+            0x39014668,  # strb w8, [x19, #0x51]
+            0x340000A8,  # cbz w8, +0x14 (0x100187830)
+        )
+        + struct.pack("<II", 0xAA1303E1, 0xAA1403E0)  # mov x1, x19; mov x0, x20
+        + _encode_b(0x100187828, 0x100044F40)
+        + struct.pack("<I", 0x3901467F)  # strb wzr, [x19, #0x51]
+        + _encode_b(0x100187830, 0x100045038)
+    )
+    expected_orig_b = struct.pack(
+        "<IIIIIIIIIIIII",
+        0x7100013F, 0x9A94B148, 0xB4000CA8, 0xAA0003F4,
+        0xF9401C08, 0xF9400C09, 0xEB09011F, 0x54000401,
+        0xAA0103F5, 0xAA1403E0, 0x97FA6721, 0xB4000BA0,
+        0x9100A296,
+    )
+    _patch_bytes(data, 0x187800, expected_orig_b, cave_trampoline_b, "Trampoline B (0x187800) macro shot queue drain")
+
+    _patch_bytes(
+        data,
+        0x45034,
+        struct.pack("<I", 0x3901467F),  # strb wzr, [x19, #0x51]
+        _encode_b(0x100045034, 0x100187800),
+        "doShootMass tail (0x45034) -> Trampoline B",
+    )
+
+    cave_trampoline_c = (
+        struct.pack(
+            "<III",
+            0xB4000081,  # cbz x1, +0x10 (0x100187850)
+            0xF9001801,  # str x1, [x0, #0x30]
+            0xAA0103E0,  # mov x0, x1
+        )
+        + _encode_b(0x10018784C, 0x10215111C)
+        + struct.pack("<II", 0xD2800000, 0xD65F03C0)  # mov x0, #0; ret
+    )
+    expected_orig_c = struct.pack("<IIIIII", 0xF9401402, 0xAA1603E0, 0xAA1503E1, 0x97FA6625, 0xAA0003E3, 0xF9401A81)
+    _patch_bytes(data, 0x187840, expected_orig_c, cave_trampoline_c, "Trampoline C (0x187840) setTexture nil guard")
+
+    _patch_bytes(
+        data,
+        0x36F69C,
+        struct.pack("<I", 0xF9001801),  # str x1, [x0, #0x30]
+        _encode_b(0x10036F69C, 0x100187840),
+        "setTexture (0x36f69c) -> Trampoline C",
+    )
 
     binary_path.write_bytes(data)
 
@@ -230,9 +330,16 @@ def patch_offline_configs(app_dir: Path) -> None:
     if game_cfg.exists():
         data = json.loads(game_cfg.read_text(encoding="utf-8"))
         gc = data.get("gameConfig", {})
-        off = gc.get("Offline Mode - Settings")
-        if isinstance(off, list):
-            _patch_off_settings_list(off)
+        for skey in (
+            "Offline Mode - Settings",
+            "Off. Solo Lev. Easy - Settings",
+            "Off. Solo Levelling - Settings",
+            "Offline Quest TLE - Settings",
+            "Offline Zen Mode - Settings",
+        ):
+            off = gc.get(skey)
+            if isinstance(off, list):
+                _patch_off_settings_list(off)
         for bkey in ("Offline Mode - Bots", "Off. Solo Levelling - Bots", "Off. Solo Lev. Easy - Bots"):
             bl = gc.get(bkey)
             if isinstance(bl, list):
@@ -252,6 +359,9 @@ def patch_offline_configs(app_dir: Path) -> None:
         vm = vm_root.get("valueMap")
         if isinstance(vm, dict):
             vm["k10_12_1"] = "YES"
+            for bk in ("k13_0_1", "k13_0_2", "k13_0_3", "k13_0_4", "k13_0_12"):
+                if bk in vm:
+                    vm[bk] = 59.16079783
             for ck in ("k13_52_1", "k13_52_2", "k13_52_3", "k13_52_4", "k13_52_12"):
                 if ck in vm:
                     vm[ck] = 1
@@ -259,35 +369,60 @@ def patch_offline_configs(app_dir: Path) -> None:
             val_plist_path = app_dir / "ValueMap.plist"
             with val_plist_path.open("wb") as f:
                 plistlib.dump(_sanitize_for_plist(vm_root), f, fmt=plistlib.FMT_BINARY)
-            print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, shootCooldown=1)")
+            print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, baseRadius=59.16, shootCooldown=1)")
 
 
 def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
     eq_plist = app_dir / "Slice_Gameplay - Equippable Skins.plist"
-    if not eq_plist.exists() or not skins_dir.is_dir():
-        return
-    with eq_plist.open("rb") as f:
-        entries = plistlib.load(f)
-    copied = 0
-    bundled_map: dict[str, str] = {}
-    for e in entries:
-        gid = e.get("gameplayId", {}).get("_value")
-        img = e.get("image", {}).get("_value")
-        pid = e.get("productId", {}).get("_value")
-        if gid is None or not img:
-            continue
-        src = skins_dir / f"skin_{gid}.png"
-        dst = app_dir / img
-        if src.is_file():
-            if not dst.exists():
-                shutil.copy2(src, dst)
-                copied += 1
-            if pid:
-                bundled_map[str(pid)] = str(img)
-    map_plist = app_dir / "AgarBundledSkins.plist"
-    with map_plist.open("wb") as f:
-        plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
-    print(f"[skins] Bundled {copied} classic skin PNGs + wrote AgarBundledSkins.plist ({len(bundled_map)} entries)")
+    if eq_plist.exists() and skins_dir.is_dir():
+        with eq_plist.open("rb") as f:
+            entries = plistlib.load(f)
+        copied = 0
+        bundled_map: dict[str, str] = {}
+        for e in entries:
+            gid = e.get("gameplayId", {}).get("_value")
+            img = e.get("image", {}).get("_value")
+            pid = e.get("productId", {}).get("_value")
+            if gid is None or not img:
+                continue
+            src = skins_dir / f"skin_{gid}.png"
+            dst = app_dir / img
+            if src.is_file():
+                if not dst.exists():
+                    shutil.copy2(src, dst)
+                    copied += 1
+                if pid:
+                    bundled_map[str(pid)] = str(img)
+        map_plist = app_dir / "AgarBundledSkins.plist"
+        with map_plist.open("wb") as f:
+            plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
+        print(f"[skins] Bundled {copied} classic skin PNGs + wrote AgarBundledSkins.plist ({len(bundled_map)} entries)")
+
+    # Bundle fallback emoji PNGs so every emoji product renders visibly offline
+    vp_plist = app_dir / "Slice_Visual - Products.plist"
+    if vp_plist.exists():
+        tongue_src = app_dir / "emoji_flash_tongue-hd.png"
+        if not tongue_src.is_file():
+            tongue_src = app_dir / "emoji_flash_tongue.png"
+        scared_src = app_dir / "emoji_scared-hd.png"
+        if not scared_src.is_file():
+            scared_src = app_dir / "emoji_scared.png"
+        if tongue_src.is_file() and scared_src.is_file():
+            with vp_plist.open("rb") as f:
+                vp_entries = plistlib.load(f)
+            emoji_copied = 0
+            idx = 0
+            for e in vp_entries:
+                pid = str(e.get("productId", {}).get("_value", ""))
+                vs = str(e.get("visualSource", {}).get("_value", ""))
+                if not pid.startswith("emoji_") or not vs.lower().endswith(".png"):
+                    continue
+                dst = app_dir / vs
+                if not dst.exists():
+                    shutil.copy2(tongue_src if (idx % 2 == 0) else scared_src, dst)
+                    emoji_copied += 1
+                idx += 1
+            print(f"[emojis] Bundled {emoji_copied} fallback emoji PNGs from local sprites")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:

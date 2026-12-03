@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
+#include <mach-o/dyld.h>
 #include <string>
 
 extern "C" void AgarEnsurePostLoginServices(void);
@@ -27,8 +28,100 @@ static IMP sOrigBundlePathForResDir = NULL;
 static IMP sOrigOfflineArenaUpdate = NULL;
 static IMP sOrigSoftBodyCellInit = NULL;
 static IMP sOrigSoftBodySetupSkin = NULL;
+static IMP sOrigSetOfflineModeSettings = NULL;
 static __weak id sActiveControlsWidget = nil;
 static __weak id sActiveArenaView = nil;
+
+struct AgarConfigValue {
+    union {
+        int64_t i64;
+        double f64;
+    };
+    uint8_t type; // 0 = null sentinel, 1 = int64, 2 = double, 3 = int64
+};
+
+extern "C" void AgarApplyLiveCppConfig(void) {
+    @try {
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+        auto getSingleton = (void *(*)(void))(uintptr_t)(0x100004620ULL + slide);
+        auto getConfigData = (void *(*)(void *))(uintptr_t)(0x10032DE40ULL + slide);
+        auto getGameplaySetting = (AgarConfigValue *(*)(void *, const std::string *, const std::string *))(uintptr_t)(0x1001C3A54ULL + slide);
+        auto getOfflineSetting = (AgarConfigValue *(*)(void *, const std::string *, const std::string *, const std::string *))(uintptr_t)(0x1001C32A8ULL + slide);
+        uintptr_t sentinelAddr = (uintptr_t)(0x1037DF9B8ULL + slide);
+
+        void *singleton = getSingleton();
+        if (!singleton) return;
+        void *cfgData = getConfigData(singleton);
+        if (!cfgData) return;
+
+        AgarParityConfig *cfg = AgarParityConfig.shared;
+        double startRad = fmax(31.6227766, cfg.playerStartRadius);
+        int64_t maxBots = (int64_t)MAX(5, MIN(cfg.botCount, 120));
+        int64_t startPop = (int64_t)MAX(5, MIN(maxBots, maxBots / 2));
+        double botRelAdv = fmax(0.25, fmin(5.0, sqrt(fmax(10.0, cfg.botStartMass) / fmax(10.0, cfg.playerStartMass))));
+
+        auto isMutableScalar = [sentinelAddr](AgarConfigValue *v) -> BOOL {
+            if (!v || (uintptr_t)v == sentinelAddr) return NO;
+            return (v->type == 1 || v->type == 2 || v->type == 3);
+        };
+
+        std::string keyBaseRad("baseRadius");
+        const char *modes[] = {"free_for_all", "free_for_all_burst", "battle_royale", "offline", "experimental"};
+        for (const char *m : modes) {
+            std::string modeStr(m);
+            AgarConfigValue *v = getGameplaySetting(cfgData, &modeStr, &keyBaseRad);
+            if (isMutableScalar(v)) {
+                v->f64 = startRad;
+                v->type = 2;
+            }
+        }
+
+        const char *tables[] = {
+            "Offline Mode - Settings",
+            "Off. Solo Lev. Easy - Settings",
+            "Off. Solo Levelling - Settings",
+            "Offline Quest TLE - Settings",
+            "Offline Zen Mode - Settings",
+        };
+        std::string kKey("key");
+        std::string kMaxBots("maxBotsInArena");
+        std::string kStartPop("startingPopulationSize");
+        std::string kBotAdv("botRelativeSizeAdvantage");
+        std::string kBotDecay("maxDecayRateForBots");
+
+        for (const char *t : tables) {
+            std::string tbl(t);
+            AgarConfigValue *vMax = getOfflineSetting(cfgData, &kMaxBots, &tbl, &kKey);
+            if (isMutableScalar(vMax)) {
+                vMax->i64 = maxBots;
+                vMax->type = 1;
+            }
+            AgarConfigValue *vPop = getOfflineSetting(cfgData, &kStartPop, &tbl, &kKey);
+            if (isMutableScalar(vPop)) {
+                vPop->i64 = startPop;
+                vPop->type = 1;
+            }
+            AgarConfigValue *vAdv = getOfflineSetting(cfgData, &kBotAdv, &tbl, &kKey);
+            if (isMutableScalar(vAdv)) {
+                vAdv->f64 = botRelAdv;
+                vAdv->type = 2;
+            }
+            AgarConfigValue *vDec = getOfflineSetting(cfgData, &kBotDecay, &tbl, &kKey);
+            if (isMutableScalar(vDec)) {
+                vDec->f64 = 0.99922;
+                vDec->type = 2;
+            }
+        }
+    } @catch (...) {
+    }
+}
+
+static void HookedSetOfflineModeSettings(id self, SEL _cmd, unsigned int mode) {
+    AgarApplyLiveCppConfig();
+    if (sOrigSetOfflineModeSettings) {
+        ((void (*)(id, SEL, unsigned int))sOrigSetOfflineModeSettings)(self, _cmd, mode);
+    }
+}
 
 static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConfig *cfg) {
     NSInteger maxBots = cfg.botCount;
@@ -87,9 +180,6 @@ static void PatchOfflineBotsArrayInPlace(NSMutableArray *arr, AgarParityConfig *
 
 static void PatchValueMapDictInPlace(NSMutableDictionary *valueMap, AgarParityConfig *cfg) {
     double startRad = cfg.playerStartRadius;
-    if (cfg.massBoostActive) {
-        startRad *= sqrt(3.0);
-    }
     NSArray<NSString *> *keys = @[@"k13_0_1", @"k13_0_2", @"k13_0_3", @"k13_0_4", @"k13_0_12"];
     for (NSString *k in keys) {
         if (valueMap[k] != nil) {
@@ -452,7 +542,7 @@ static void HookedControlsSetupControls(id self, SEL _cmd) {
 
 static void AgarFireMacroEjectOnce(id stateMachine) {
     AgarParityConfig *cfg = AgarParityConfig.shared;
-    NSInteger pulses = cfg.macroBurstCount >= 4 ? 2 : 1;
+    NSInteger pulses = MAX(1, MIN(cfg.macroBurstCount, 6));
     id cw = sActiveControlsWidget;
     if (cw && sOrigControlsShootMass) {
         for (NSInteger i = 0; i < pulses; i++) {
@@ -859,8 +949,15 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
             ebtn.layer.borderWidth = 2.0;
             ebtn.layer.borderColor = [UIColor colorWithRed:0.95 green:0.75 blue:0.20 alpha:0.95].CGColor;
             ebtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.10 blue:0.05 alpha:0.84];
-            ebtn.titleLabel.font = [UIFont boldSystemFontOfSize:22];
-            [ebtn setTitle:@"😜" forState:UIControlStateNormal];
+            UIImage *btnImg = [UIImage imageNamed:@"emoji_flash_tongue.png"];
+            if (btnImg) {
+                [ebtn setImage:btnImg forState:UIControlStateNormal];
+                ebtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                ebtn.imageEdgeInsets = UIEdgeInsetsMake(8, 8, 8, 8);
+            } else {
+                ebtn.titleLabel.font = [UIFont boldSystemFontOfSize:22];
+                [ebtn setTitle:@"😜" forState:UIControlStateNormal];
+            }
             ebtn.layer.zPosition = 99998;
             ebtn.hidden = YES;
 
@@ -880,18 +977,25 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
             bar.hidden = YES;
 
             NSArray<NSDictionary *> *emotes = @[
-                @{@"id": @"emoji_default", @"title": @"😜"},
-                @{@"id": @"emoji_scared",  @"title": @"😱"},
-                @{@"id": @"emoji_poop",    @"title": @"💩"},
-                @{@"id": @"emoji_cyber",   @"title": @"🤖"},
-                @{@"id": @"emoji_grinch",  @"title": @"😈"}
+                @{@"id": @"emoji_default", @"img": @"emoji_flash_tongue.png", @"title": @"😜"},
+                @{@"id": @"emoji_scared",  @"img": @"emoji_scared.png",       @"title": @"😱"},
+                @{@"id": @"emoji_poop",    @"img": @"emoji_poop.png",         @"title": @"💩"},
+                @{@"id": @"emoji_cyber",   @"img": @"emoji_cyber.png",        @"title": @"🤖"},
+                @{@"id": @"emoji_grinch",  @"img": @"emoji_grinch.png",       @"title": @"😈"}
             ];
             for (NSUInteger i = 0; i < emotes.count; i++) {
                 UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
                 b.frame = CGRectMake(10.0 + i * 48.0, 5.0, 40.0, 40.0);
                 b.tag = (NSInteger)i;
-                b.titleLabel.font = [UIFont systemFontOfSize:24];
-                [b setTitle:emotes[i][@"title"] forState:UIControlStateNormal];
+                UIImage *eImg = [UIImage imageNamed:emotes[i][@"img"]];
+                if (eImg) {
+                    [b setImage:eImg forState:UIControlStateNormal];
+                    b.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                    b.imageEdgeInsets = UIEdgeInsetsMake(3, 3, 3, 3);
+                } else {
+                    b.titleLabel.font = [UIFont systemFontOfSize:24];
+                    [b setTitle:emotes[i][@"title"] forState:UIControlStateNormal];
+                }
                 [b addTarget:self action:@selector(onSelectEmote:) forControlEvents:UIControlEventTouchUpInside];
                 [bar addSubview:b];
             }
@@ -987,7 +1091,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
     AgarFireMacroEjectOnce([self currentGameStateMachine]);
 
     [self.macroFireTimer invalidate];
-    NSTimeInterval interval = MAX(15, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
+    NSTimeInterval interval = MAX(10, MIN(cfg.macroIntervalMs, 250)) / 1000.0;
     self.macroFireTimer = [NSTimer scheduledTimerWithTimeInterval:interval
                                                             target:self
                                                           selector:@selector(onMacroFireTick:)
@@ -1466,6 +1570,7 @@ static void AgarClearBlockingOverlays(UIWindow *win, UIView *selfBtn, UIView *se
 - (void)onToggleEmojis:(UISwitch *)sw { AgarParityConfig.shared.unlockAllEmojis = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)onToggleBlockServers:(UISwitch *)sw { AgarParityConfig.shared.blockRealServers = sw.isOn; [AgarParityConfig.shared save]; }
 - (void)reloadGameplaySettingsNow {
+    AgarApplyLiveCppConfig();
     AgarWriteLiveConfigPlistsToSearchDirs();
     Class gpCls = NSClassFromString(@"GameplaySettings");
     SEL sharedSel = NSSelectorFromString(@"sharedGameplaySettings");
@@ -1767,6 +1872,14 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                         @selector(pathForResource:ofType:inDirectory:),
                         (IMP)HookedBundlePathForResourceInDir,
                         &sOrigBundlePathForResDir);
+
+    Class gpCls = NSClassFromString(@"GameplaySettings");
+    if (gpCls) {
+        AgarSwizzleInstance(gpCls,
+                            NSSelectorFromString(@"setOfflineModeSettings:"),
+                            (IMP)HookedSetOfflineModeSettings,
+                            &sOrigSetOfflineModeSettings);
+    }
 
     // 1b. Custom offline bot names & bundled local skin textures
     Class cellViewCls = NSClassFromString(@"SoftBodyCellView");

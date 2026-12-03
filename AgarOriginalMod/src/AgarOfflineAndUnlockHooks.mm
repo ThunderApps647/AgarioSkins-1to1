@@ -206,7 +206,10 @@ static void AgarSyncUserInfoIvars(id userInfo) {
     AgarSetBoolIvar(userInfo, "_paying_user", YES);
 }
 
+extern "C" void AgarApplyLiveCppConfig(void);
+
 static void AgarReloadGameplaySettings(void) {
+    AgarApplyLiveCppConfig();
     Class gpCls = NSClassFromString(@"GameplaySettings");
     SEL sharedSel = NSSelectorFromString(@"sharedGameplaySettings");
     SEL reloadSel = NSSelectorFromString(@"reload");
