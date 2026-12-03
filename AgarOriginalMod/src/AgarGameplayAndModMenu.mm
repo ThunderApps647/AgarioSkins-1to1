@@ -1484,31 +1484,33 @@ static void AgarAttachLevelBadgeToCell(id cell, int32_t level) {
         if (!hostNode) hostNode = cell;
 
         SEL getChildTag = NSSelectorFromString(@"getChildByTag:");
+        NSString *badgeText = [NSString stringWithFormat:@"★ Lv.%d", level];
         if ([hostNode respondsToSelector:getChildTag]) {
             id existing = ((id (*)(id, SEL, NSInteger))objc_msgSend)(hostNode, getChildTag, 99142);
             if (existing) {
                 SEL setStrSel = NSSelectorFromString(@"setString:");
                 if ([existing respondsToSelector:setStrSel]) {
-                    std::string s = "★ Lv." + std::to_string(level);
-                    ((void (*)(id, SEL, const std::string *))objc_msgSend)(existing, setStrSel, &s);
+                    ((void (*)(id, SEL, NSString *))objc_msgSend)(existing, setStrSel, badgeText);
                 }
                 return;
             }
         }
 
-        Class lblCls = NSClassFromString(@"CCLabelTTF");
+        Class lblCls = NSClassFromString(@"MCLabelTTF") ?: NSClassFromString(@"CCLabelTTF");
         SEL lblFactory = NSSelectorFromString(@"labelWithString:fontName:fontSize:");
         if (!lblCls || ![lblCls respondsToSelector:lblFactory]) return;
 
-        NSString *badgeText = [NSString stringWithFormat:@"★ %d", level];
         id lbl = ((id (*)(Class, SEL, NSString *, NSString *, float))objc_msgSend)(
             lblCls, lblFactory, badgeText, @"Helvetica-Bold", 16.0f);
         if (!lbl) return;
 
         struct AgarCC3B { uint8_t r, g, b; };
+        SEL fillSel = NSSelectorFromString(@"setTextFillColor:");
         SEL setColorSel = NSSelectorFromString(@"setColor:");
-        if ([lbl respondsToSelector:setColorSel]) {
-            AgarCC3B gold = {255, 224, 64};
+        AgarCC3B gold = {255, 224, 64};
+        if ([lbl respondsToSelector:fillSel]) {
+            ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(lbl, fillSel, gold);
+        } else if ([lbl respondsToSelector:setColorSel]) {
             ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(lbl, setColorSel, gold);
         }
         SEL setPosSel = NSSelectorFromString(@"setPosition:");
