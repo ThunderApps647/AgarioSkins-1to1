@@ -19,6 +19,7 @@ namespace {
 
 static IMP sOrigCalculateZoom = NULL;
 static IMP sOrigOnInputAxisChanged = NULL;
+static IMP sOrigPlaySoundsOnAbsorption = NULL;
 static IMP sOrigControlsSetupControls = NULL;
 static IMP sOrigControlsShootMass = NULL;
 static IMP sOrigControlsMaybeShootMass = NULL;
@@ -652,6 +653,33 @@ static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellA
     if (mult < 0.25f) mult = 0.25f;
     if (mult > 3.0f) mult = 3.0f;
     return baseZoom * mult;
+}
+
+static void HookedPlaySoundsOnCellAbsorption(id self, SEL _cmd, id victimCell, id victimId, id killerId) {
+    if (victimCell && self) {
+        BOOL victimIsVirus = NO;
+        SEL ctSel = NSSelectorFromString(@"cellType");
+        SEL ivSel = NSSelectorFromString(@"isVirus");
+        if ([victimCell respondsToSelector:ctSel]) {
+            victimIsVirus = (((int (*)(id, SEL))objc_msgSend)(victimCell, ctSel) == 1);
+        } else if ([victimCell respondsToSelector:ivSel]) {
+            victimIsVirus = ((BOOL (*)(id, SEL))objc_msgSend)(victimCell, ivSel);
+        }
+
+        if (victimIsVirus && killerId) {
+            Ivar idsIvar = class_getInstanceVariable([self class], "_myCellIds");
+            if (idsIvar) {
+                id myIds = object_getIvar(self, idsIvar);
+                if ([myIds isKindOfClass:[NSArray class]] && [(NSArray *)myIds containsObject:killerId]) {
+                    AgarPlaySoundFile("AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3", 1.0f, 1.0f);
+                    return;
+                }
+            }
+        }
+    }
+    if (sOrigPlaySoundsOnAbsorption) {
+        ((void (*)(id, SEL, id, id, id))sOrigPlaySoundsOnAbsorption)(self, _cmd, victimCell, victimId, killerId);
+    }
 }
 
 static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopped) {
@@ -2328,6 +2356,10 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             NSSelectorFromString(@"onInputAxisChanged:nearlyStopped:"),
                             (IMP)HookedOnInputAxisChanged,
                             &sOrigOnInputAxisChanged);
+        AgarSwizzleInstance(arenaView,
+                            NSSelectorFromString(@"playSoundsOnCellAbsorption:withVictimId:withKillerId:"),
+                            (IMP)HookedPlaySoundsOnCellAbsorption,
+                            &sOrigPlaySoundsOnAbsorption);
     }
 
     // 3. Macro Eject & Split Forwarding

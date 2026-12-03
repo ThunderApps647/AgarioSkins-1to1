@@ -260,7 +260,7 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         "setDirection (0x48fbc) nop raw facing overwrite",
     )
 
-    # Trampoline E (0x187880..0x1878f0): aim [cell+0x1c] to per-cell move vector, or centerOfMass when stopped & split
+    # Trampoline E (0x187880..0x1878b8): aim [cell+0x1c] along per-cell velocity while moving, preserve heading when stopped
     cave_trampoline_e = (
         struct.pack(
             "<IIIIIIIIIIIII",
@@ -272,42 +272,22 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
             0x72A75069,  # movk w9, #0x3a83, lsl #16
             0x1E270122,  # fmov s2, w9
             0x1E222020,  # fcmp s1, s2
-            0x540000C4,  # b.mi +0x18 (0x1001878b8)
+            0x540000A4,  # b.mi +0x14 (0x1001878b4 -> preserve angle when stopped)
             0x1E21C021,  # fsqrt s1, s1
             0x0E040421,  # dup v1.2s, v1.s[0]
             0x2E21FC00,  # fdiv v0.2s, v0.2s, v1.2s
             0xFC01C100,  # stur d0, [x8, #0x1c]
         )
         + _encode_b(0x1001878B4, 0x10004FFD0)
-        + struct.pack(
-            "<IIIIIIIIIIIII",
-            0xFD402660,  # ldr d0, [x19, #0x48]
-            0xFD400901,  # ldr d1, [x8, #0x10]
-            0x0EA1D400,  # fsub v0.2s, v0.2s, v1.2s
-            0x5E0C0401,  # mov s1, v0.s[1]
-            0x1E210821,  # fmul s1, s1, s1
-            0x1F000401,  # fmadd s1, s0, s0, s1
-            0x1E221002,  # fmov s2, #4.0
-            0x1E222020,  # fcmp s1, s2
-            0x540000A4,  # b.mi +0x14 (0x1001878ec)
-            0x1E21C021,  # fsqrt s1, s1
-            0x0E040421,  # dup v1.2s, v1.s[0]
-            0x2E21FC00,  # fdiv v0.2s, v0.2s, v1.2s
-            0xFC01C100,  # stur d0, [x8, #0x1c]
-        )
-        + _encode_b(0x1001878EC, 0x10004FFD0)
     )
     expected_orig_e = struct.pack(
-        "<IIIIIIIIIIIIIIIIIIIIIIIIIIII",
+        "<IIIIIIIIIIIIII",
         0x91002108, 0xC85F7D09, 0x91000529, 0xC80A7D09,
         0x35FFFFAA, 0x14000041, 0xD0017FC8, 0xF9439900,
         0x94837970, 0x94804237, 0xAA0003F5, 0xAA1403E0,
-        0x940000C1, 0xAA0003E1, 0x910003E0, 0x97F9F21A,
-        0x910063E0, 0x910003E1, 0xD10087A4, 0xD2800002,
-        0x52800263, 0x947F2117, 0x9100C3E8, 0xD10087A0,
-        0x910063E1, 0x940000C8, 0x3DC00FE0, 0x3D8013E0,
+        0x940000C1, 0xAA0003E1,
     )
-    _patch_bytes(data, 0x187880, expected_orig_e, cave_trampoline_e, "Trampoline E (0x187880) center-feed & per-cell aim")
+    _patch_bytes(data, 0x187880, expected_orig_e, cave_trampoline_e, "Trampoline E (0x187880) per-cell velocity aim")
 
     _patch_bytes(
         data,
@@ -315,6 +295,15 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         struct.pack("<I", 0xFC024100),  # stur d0, [x8, #0x24]
         _encode_b(0x10004FFCC, 0x100187880),
         "move_entity_part2 (0x4ffcc) -> Trampoline E",
+    )
+
+    # Keep OfflineModeManager running when MenuPause opens instead of freezing simulation
+    _patch_bytes(
+        data,
+        0x2E62B0,
+        struct.pack("<I", 0x97F55C7B),  # bl OfflineModeManager::pause
+        struct.pack("<I", 0xD503201F),  # nop
+        "OfflineModeArenaState::onPauseButtonPress (0x2e62b0) nop OfflineModeManager::pause",
     )
 
     binary_path.write_bytes(data)
@@ -508,7 +497,17 @@ def patch_offline_configs(app_dir: Path) -> None:
             if fe_slice.exists():
                 with fe_slice.open("wb") as f:
                     plistlib.dump(_sanitize_for_plist(all_free_emojis), f, fmt=plistlib.FMT_BINARY)
-            print(f"[config] Unlocked {len(all_free_emojis)} emotes in Gameplay - Free Emojis")
+            flat_emojis = [
+                {
+                    "id": str(row.get("id", {}).get("_value", "")),
+                    "order": int(row.get("order", {}).get("_value", 0)),
+                    "visualSource": str(row.get("visualSource", {}).get("_value", "")),
+                }
+                for row in all_free_emojis
+            ]
+            with (app_dir / "AgarAllEmojis.plist").open("wb") as f:
+                plistlib.dump(flat_emojis, f, fmt=plistlib.FMT_BINARY)
+            print(f"[config] Unlocked {len(all_free_emojis)} emotes in Gameplay - Free Emojis + AgarAllEmojis.plist")
         game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         gc_plist = app_dir / "GameConfiguration.plist"
         with gc_plist.open("wb") as f:
@@ -527,11 +526,13 @@ def patch_offline_configs(app_dir: Path) -> None:
             for ck in ("k13_52_1", "k13_52_2", "k13_52_3", "k13_52_4", "k13_52_12"):
                 if ck in vm:
                     vm[ck] = 1
+            for ek in ("k13_49_1", "k13_49_2", "k13_49_3", "k13_49_4", "k13_49_12"):
+                vm[ek] = 116
             val_map_path.write_text(json.dumps(vm_root, separators=(",", ":")), encoding="utf-8")
             val_plist_path = app_dir / "ValueMap.plist"
             with val_plist_path.open("wb") as f:
                 plistlib.dump(_sanitize_for_plist(vm_root), f, fmt=plistlib.FMT_BINARY)
-            print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, baseRadius=59.16, shootCooldown=1)")
+            print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, baseRadius=59.16, shootCooldown=1, maxPriorityEmojis=116)")
 
 
 def _parse_cell_color_rgb(raw: str) -> int | None:
@@ -873,6 +874,8 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                     spine_fallback_badges += 1
                 bundled_map[pid] = prev_name
                 color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(app_dir / prev_name)
+                if isinstance(e.get("image"), dict):
+                    e["image"]["_value"] = prev_name
                 continue
 
             if not img or not img.lower().endswith(".png") or img.startswith("grey_"):
@@ -891,6 +894,29 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 if pid:
                     bundled_map[pid] = img
                     color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
+
+        with eq_plist.open("wb") as f:
+            plistlib.dump(_sanitize_for_plist(eq_entries), f, fmt=plistlib.FMT_BINARY)
+
+        # Also replace uses_spine in GameConfiguration.json & GameConfiguration.plist
+        game_cfg_path = app_dir / "GameConfiguration.json"
+        if game_cfg_path.exists():
+            gc_root = json.loads(game_cfg_path.read_text(encoding="utf-8"))
+            gc_eq = gc_root.get("gameConfig", {}).get("Gameplay - Equippable Skins")
+            if isinstance(gc_eq, list):
+                replaced_spine = 0
+                for row in gc_eq:
+                    if not isinstance(row, dict):
+                        continue
+                    rpid = str(row.get("productId", {}).get("_value", ""))
+                    rimg = str(row.get("image", {}).get("_value", ""))
+                    if rimg == "uses_spine" and rpid in bundled_map and isinstance(row.get("image"), dict):
+                        row["image"]["_value"] = bundled_map[rpid]
+                        replaced_spine += 1
+                game_cfg_path.write_text(json.dumps(gc_root, separators=(",", ":")), encoding="utf-8")
+                with (app_dir / "GameConfiguration.plist").open("wb") as f:
+                    plistlib.dump(_sanitize_for_plist(gc_root), f, fmt=plistlib.FMT_BINARY)
+                print(f"[skins] Replaced {replaced_spine} uses_spine entries with bundled PNG previews")
 
     free_plist = app_dir / "Slice_Gameplay - Free Skins.plist"
     if free_plist.exists():

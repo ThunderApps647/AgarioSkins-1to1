@@ -572,6 +572,7 @@ static IMP gOrigUserInfoLevel = NULL;
 static IMP gOrigUserInfoXpInLevel = NULL;
 static IMP gOrigUserInfoJoinedLevel = NULL;
 static IMP gOrigUserInfoHasActiveBoost = NULL;
+static IMP gOrigEmojiWidgetSetupEmojis = NULL;
 static IMP gOrigUserInfoBoostMultiplier = NULL;
 static IMP gOrigUserSettingsShowEmoji = NULL;
 static IMP gOrigUserSettingsShowSkins = NULL;
@@ -591,6 +592,60 @@ static void Agar_hudSetupOfflineSolo(id self, SEL _cmd) {
     SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
     if ([self respondsToSelector:addEmojiSel]) {
         ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
+    }
+}
+
+struct AgarEmojiInfo {
+    std::string id;
+    std::string visualSource;
+    uint64_t order;
+};
+static_assert(sizeof(AgarEmojiInfo) == 0x38, "EmojiInfo ABI size mismatch");
+
+static void Agar_emojiWidgetSetupEmojis(id self, SEL _cmd) {
+    if (gOrigEmojiWidgetSetupEmojis) {
+        ((void (*)(id, SEL))gOrigEmojiWidgetSetupEmojis)(self, _cmd);
+    }
+    if (!self || ![AgarParityConfig shared].unlockAllEmojis) return;
+
+    @try {
+        NSString *plistPath = [[NSBundle mainBundle] pathForResource:@"AgarAllEmojis" ofType:@"plist"];
+        NSArray *allEmojis = plistPath.length ? [NSArray arrayWithContentsOfFile:plistPath] : nil;
+        if (![allEmojis isKindOfClass:[NSArray class]] || allEmojis.count == 0) return;
+
+        SEL createSel = NSSelectorFromString(@"createEmojiSelectorButton:");
+        if (![self respondsToSelector:createSel]) return;
+
+        for (id item in allEmojis) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSString *eid = item[@"id"];
+            NSString *vis = item[@"visualSource"];
+            NSNumber *ord = item[@"order"];
+            if (![eid isKindOfClass:[NSString class]] || !eid.length) continue;
+            if ([eid isEqualToString:@"emoji_default"] || [eid isEqualToString:@"emoji_scared"]) continue;
+            if (![vis isKindOfClass:[NSString class]] || !vis.length) {
+                vis = [eid stringByAppendingString:@".png"];
+            }
+            AgarEmojiInfo info;
+            info.id = std::string(eid.UTF8String ?: "");
+            info.visualSource = std::string(vis.UTF8String ?: "");
+            info.order = ord ? ord.unsignedLongLongValue : 100ULL;
+            ((void (*)(id, SEL, const AgarEmojiInfo *))objc_msgSend)(self, createSel, &info);
+        }
+
+        Ivar selIvar = class_getInstanceVariable([self class], "_selector");
+        if (selIvar) {
+            id scrollList = object_getIvar(self, selIvar);
+            SEL alignSel = NSSelectorFromString(@"align");
+            if (scrollList && [scrollList respondsToSelector:alignSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(scrollList, alignSel);
+            }
+        }
+        SEL sizeSel = NSSelectorFromString(@"setupSelectorSize");
+        if ([self respondsToSelector:sizeSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(self, sizeSel);
+        }
+    } @catch (...) {
     }
 }
 
@@ -1098,6 +1153,7 @@ void AgarInstallOfflineAndUnlockHooks(void) {
     Class emojiCls = NSClassFromString(@"EmojiWidget");
     if (emojiCls) {
         AgarSwizzleClass(emojiCls, NSSelectorFromString(@"shouldShowEmojiWidget"), (IMP)Agar_alwaysYES, NULL);
+        AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"setupEmojis"), (IMP)Agar_emojiWidgetSetupEmojis, &gOrigEmojiWidgetSetupEmojis);
     }
 
     Class walletCls = NSClassFromString(@"UserWallet");

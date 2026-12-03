@@ -18,6 +18,7 @@ struct AudioVoice {
     uint32_t activeHandle = 0;
     uint32_t useOrder = 0;
     bool looping = false;
+    std::string baseName;
 };
 
 static void *sPatchedVtable[24] = {};
@@ -40,13 +41,13 @@ static std::string ExtractBasename(const std::string &in) {
 }
 
 static double MinDebounceForSound(const std::string &base) {
-    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.045;
-    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.030;
-    if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.045;
-    if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.025;
-    if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.075;
-    if (base == "AGAR.IO_sfx_MENU_click.mp3") return 0.020;
-    return 0.012;
+    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.150;
+    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.060;
+    if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.065;
+    if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.050;
+    if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.080;
+    if (base == "AGAR.IO_sfx_MENU_click.mp3") return 0.025;
+    return 0.020;
 }
 
 static bool EnsureEngineStartedLocked(void) {
@@ -199,17 +200,27 @@ static uint32_t PlayEffectInternal(const std::string &filename, float volume, bo
         if (!buf) return 0;
     }
 
-    // Prefer an idle non-looping voice, else steal oldest non-looping voice
+    // For rapid macro eject sound, reuse the existing shoot voice instead of stacking across multiple voices
     size_t bestIdx = SIZE_MAX;
-    uint32_t bestOrder = UINT32_MAX;
-    for (size_t i = 0; i < kVoiceCount; i++) {
-        if (!sVoices[i].player.playing) {
-            bestIdx = i;
-            break;
+    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") {
+        for (size_t i = 0; i < kVoiceCount; i++) {
+            if (!sVoices[i].looping && sVoices[i].baseName == base) {
+                bestIdx = i;
+                break;
+            }
         }
-        if (!sVoices[i].looping && sVoices[i].useOrder < bestOrder) {
-            bestOrder = sVoices[i].useOrder;
-            bestIdx = i;
+    }
+    uint32_t bestOrder = UINT32_MAX;
+    if (bestIdx == SIZE_MAX) {
+        for (size_t i = 0; i < kVoiceCount; i++) {
+            if (!sVoices[i].player.playing) {
+                bestIdx = i;
+                break;
+            }
+            if (!sVoices[i].looping && sVoices[i].useOrder < bestOrder) {
+                bestOrder = sVoices[i].useOrder;
+                bestIdx = i;
+            }
         }
     }
     if (bestIdx == SIZE_MAX) {
@@ -231,6 +242,7 @@ static uint32_t PlayEffectInternal(const std::string &filename, float volume, bo
     v.activeHandle = handle;
     v.useOrder = sUseCounter++;
     v.looping = loop;
+    v.baseName = base;
     v.varispeed.rate = clampedPitch;
     v.player.volume = clampedVol;
 
@@ -264,6 +276,7 @@ static void HookedMcAudioStopAllEffects(void *self) {
         }
         sVoices[i].activeHandle = 0;
         sVoices[i].looping = false;
+        sVoices[i].baseName.clear();
     }
 }
 
@@ -277,6 +290,7 @@ static void HookedMcAudioStopEffect(void *self, uint32_t handle) {
             if (sVoices[i].player) [sVoices[i].player stop];
             sVoices[i].activeHandle = 0;
             sVoices[i].looping = false;
+            sVoices[i].baseName.clear();
         }
     }
 }
