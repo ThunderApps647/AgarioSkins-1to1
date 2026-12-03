@@ -8,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, assign) double playerStartMass;
 @property (nonatomic, assign) double botStartMass;
+@property (nonatomic, assign) BOOL randomizeBotStartMass;
+@property (nonatomic, assign) BOOL botSkinsEnabled;
 @property (nonatomic, assign) NSInteger botCount;
 @property (nonatomic, assign) double zoomMultiplier;
 

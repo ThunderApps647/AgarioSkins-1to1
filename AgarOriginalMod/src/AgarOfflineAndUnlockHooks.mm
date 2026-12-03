@@ -180,6 +180,82 @@ static void AgarDismissLoadingIfPresent(id sm) {
 }
 
 static IMP gOrigOfflineOnGameOver = NULL;
+static IMP gOrigMenuPauseLeaveLobby = NULL;
+static IMP gOrigMenuPauseLeaveOffline = NULL;
+static IMP gOrigBaseArenaLeave = NULL;
+
+static void AgarForceExitOfflineArenaToMainMenu(id pauseSelf) {
+    if (pauseSelf && gOrigMenuPauseLeaveOffline) {
+        ((void (*)(id, SEL))gOrigMenuPauseLeaveOffline)(pauseSelf, NSSelectorFromString(@"leaveOfflineMode"));
+    } else {
+        Class mpCls = NSClassFromString(@"MenuPause");
+        if (mpCls && [mpCls instancesRespondToSelector:NSSelectorFromString(@"leaveOfflineMode")]) {
+            if (pauseSelf && [pauseSelf respondsToSelector:NSSelectorFromString(@"leaveOfflineMode")]) {
+                ((void (*)(id, SEL))objc_msgSend)(pauseSelf, NSSelectorFromString(@"leaveOfflineMode"));
+            }
+        }
+    }
+    id sm = GetStateMachine();
+    if (!sm) return;
+    SEL leaveTopSel = NSSelectorFromString(@"leaveApplicationStateFromTop:");
+    if ([sm respondsToSelector:leaveTopSel]) {
+        ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, leaveTopSel, 45);
+    }
+    AgarDismissLoadingIfPresent(sm);
+    SEL goSel = NSSelectorFromString(@"goToApplicationState:");
+    if ([sm respondsToSelector:goSel]) {
+        ((void (*)(id, SEL, unsigned int))objc_msgSend)(sm, goSel, 1);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id curSm = GetStateMachine();
+        if (!curSm) return;
+        SEL curSel = NSSelectorFromString(@"currentState");
+        if ([curSm respondsToSelector:curSel]) {
+            unsigned int st = ((unsigned int (*)(id, SEL))objc_msgSend)(curSm, curSel);
+            if (st == 129 || st == 45 || st == 116) {
+                AgarDismissLoadingIfPresent(curSm);
+                if ([curSm respondsToSelector:goSel]) {
+                    ((void (*)(id, SEL, unsigned int))objc_msgSend)(curSm, goSel, 1);
+                }
+            }
+        }
+    });
+}
+
+static void Agar_menuPauseLeaveLobby(id self, SEL _cmd) {
+    id sm = GetStateMachine();
+    unsigned int curState = 0;
+    if (sm && [sm respondsToSelector:NSSelectorFromString(@"currentState")]) {
+        curState = ((unsigned int (*)(id, SEL))objc_msgSend)(sm, NSSelectorFromString(@"currentState"));
+    }
+    if ([AgarParityConfig shared].blockRealServers || curState == 129) {
+        AgarForceExitOfflineArenaToMainMenu(self);
+        return;
+    }
+    if (gOrigMenuPauseLeaveLobby) {
+        ((void (*)(id, SEL))gOrigMenuPauseLeaveLobby)(self, _cmd);
+    }
+}
+
+static void Agar_menuPauseLeaveOffline(id self, SEL _cmd) {
+    if (gOrigMenuPauseLeaveOffline) {
+        ((void (*)(id, SEL))gOrigMenuPauseLeaveOffline)(self, _cmd);
+    }
+    AgarForceExitOfflineArenaToMainMenu(nil);
+}
+
+static void Agar_baseArenaLeaveArena(id self, SEL _cmd) {
+    if (gOrigBaseArenaLeave) {
+        ((void (*)(id, SEL))gOrigBaseArenaLeave)(self, _cmd);
+    }
+    id sm = GetStateMachine();
+    if (sm && [sm respondsToSelector:NSSelectorFromString(@"currentState")]) {
+        unsigned int curState = ((unsigned int (*)(id, SEL))objc_msgSend)(sm, NSSelectorFromString(@"currentState"));
+        if (curState == 129) {
+            AgarForceExitOfflineArenaToMainMenu(nil);
+        }
+    }
+}
 
 static void AgarSetIntIvarIfBelow(id obj, const char *name, int minVal) {
     if (!obj || !name) return;
@@ -766,5 +842,16 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(walletCls, NSSelectorFromString(@"quantityOwnedOf:"), (IMP)Agar_quantityOwnedOf, &gOrigQuantityOwnedOf);
         AgarSwizzleInstance(walletCls, NSSelectorFromString(@"quantityOwnedWith:"), (IMP)Agar_quantityOwnedWith, &gOrigQuantityOwnedWith);
         AgarSwizzleInstance(walletCls, NSSelectorFromString(@"quantityOwnedOfCreateSkinTokens"), (IMP)Agar_quantityCreateTokens, &gOrigCreateSkinTokens);
+    }
+
+    Class pauseCls = NSClassFromString(@"MenuPause");
+    if (pauseCls) {
+        AgarSwizzleInstance(pauseCls, NSSelectorFromString(@"leaveLobbyOrMatch"), (IMP)Agar_menuPauseLeaveLobby, &gOrigMenuPauseLeaveLobby);
+        AgarSwizzleInstance(pauseCls, NSSelectorFromString(@"leaveOfflineMode"), (IMP)Agar_menuPauseLeaveOffline, &gOrigMenuPauseLeaveOffline);
+    }
+
+    Class baseArenaCls = NSClassFromString(@"BaseArenaState");
+    if (baseArenaCls) {
+        AgarSwizzleInstance(baseArenaCls, NSSelectorFromString(@"leaveArena"), (IMP)Agar_baseArenaLeaveArena, &gOrigBaseArenaLeave);
     }
 }

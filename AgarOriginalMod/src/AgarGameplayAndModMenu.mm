@@ -55,10 +55,10 @@ extern "C" void AgarApplyLiveCppConfig(void) {
         if (!cfgData) return;
 
         AgarParityConfig *cfg = AgarParityConfig.shared;
-        double startRad = fmax(31.6227766, cfg.playerStartRadius);
+        double startRad = fmin(1000.0, fmax(31.6227766, cfg.playerStartRadius));
+        double botRad = fmin(1000.0, fmax(31.6227766, cfg.botStartRadius));
         int64_t maxBots = (int64_t)MAX(5, MIN(cfg.botCount, 120));
         int64_t startPop = (int64_t)MAX(5, MIN(maxBots, maxBots / 2));
-        double botRelAdv = fmax(0.25, fmin(5.0, sqrt(fmax(10.0, cfg.botStartMass) / fmax(10.0, cfg.playerStartMass))));
 
         auto isMutableScalar = [sentinelAddr](AgarConfigValue *v) -> BOOL {
             if (!v || (uintptr_t)v == sentinelAddr) return NO;
@@ -88,6 +88,8 @@ extern "C" void AgarApplyLiveCppConfig(void) {
         std::string kStartPop("startingPopulationSize");
         std::string kBotAdv("botRelativeSizeAdvantage");
         std::string kBotDecay("maxDecayRateForBots");
+        std::string kPlayerDecay("maxDecayRateForPlayer");
+        std::string kAdaptedRad("baseRadiusForAdaptedDecay");
 
         for (const char *t : tables) {
             std::string tbl(t);
@@ -103,13 +105,74 @@ extern "C" void AgarApplyLiveCppConfig(void) {
             }
             AgarConfigValue *vAdv = getOfflineSetting(cfgData, &kBotAdv, &tbl, &colVal);
             if (isMutableScalar(vAdv)) {
-                vAdv->f64 = botRelAdv;
+                vAdv->f64 = 1.0;
                 vAdv->type = 2;
             }
             AgarConfigValue *vDec = getOfflineSetting(cfgData, &kBotDecay, &tbl, &colVal);
             if (isMutableScalar(vDec)) {
-                vDec->f64 = 0.99922;
+                vDec->f64 = 0.99998;
                 vDec->type = 2;
+            }
+            AgarConfigValue *vPDec = getOfflineSetting(cfgData, &kPlayerDecay, &tbl, &colVal);
+            if (isMutableScalar(vPDec)) {
+                vPDec->f64 = 0.99998;
+                vPDec->type = 2;
+            }
+            AgarConfigValue *vARad = getOfflineSetting(cfgData, &kAdaptedRad, &tbl, &colVal);
+            if (isMutableScalar(vARad)) {
+                vARad->f64 = 10000.0;
+                vARad->type = 2;
+            }
+        }
+
+        // Mutate live Offline Mode - Bots rows (bot start mass + randomizeBotStartMass)
+        using GetTableRowsFn = void *(*)(void *, const std::string *);
+        using GetRowFieldFn = AgarConfigValue *(*)(void *, const std::string *, const void *);
+        auto getTableRows = (GetTableRowsFn)(uintptr_t)(0x1001C3290ULL + slide);
+        auto getRowField = (GetRowFieldFn)(uintptr_t)(0x1001C35F4ULL + slide);
+        struct RowVec {
+            uint8_t *begin;
+            uint8_t *end;
+        };
+        const char *botTables[] = {
+            "Offline Mode - Bots",
+            "Off. Solo Levelling - Bots",
+            "Off. Solo Lev. Easy - Bots",
+        };
+        std::string kInitRad("initialRadius");
+        std::string kAdvantage("advantage");
+        std::string kDistWeight("distWeight");
+        double upperRandomMass = fmax(2500.0, fmin(10000.0, cfg.botStartMass));
+
+        for (const char *bt : botTables) {
+            std::string bTbl(bt);
+            RowVec *vec = (RowVec *)getTableRows(cfgData, &bTbl);
+            if (!vec || !vec->begin || vec->end <= vec->begin) continue;
+            ptrdiff_t byteLen = vec->end - vec->begin;
+            if ((byteLen % 0x28) != 0 || (byteLen / 0x28) > 64) continue;
+            for (uint8_t *row = vec->begin; row < vec->end; row += 0x28) {
+                double targetRad = botRad;
+                if (cfg.randomizeBotStartMass) {
+                    double m = 40.0 + ((double)arc4random_uniform(10000) / 10000.0) * (upperRandomMass - 40.0);
+                    targetRad = sqrt(m) * 10.0;
+                }
+                AgarConfigValue *vRad = getRowField(cfgData, &kInitRad, row);
+                if (isMutableScalar(vRad)) {
+                    vRad->f64 = targetRad;
+                    vRad->type = 2;
+                }
+                AgarConfigValue *vBotAdv = getRowField(cfgData, &kAdvantage, row);
+                if (isMutableScalar(vBotAdv)) {
+                    vBotAdv->i64 = 1;
+                    vBotAdv->type = 1;
+                }
+                if (cfg.randomizeBotStartMass) {
+                    AgarConfigValue *vDW = getRowField(cfgData, &kDistWeight, row);
+                    if (isMutableScalar(vDW)) {
+                        vDW->i64 = 1;
+                        vDW->type = 1;
+                    }
+                }
             }
         }
     } @catch (...) {
@@ -140,8 +203,10 @@ static void PatchOfflineSettingsArrayInPlace(NSMutableArray *arr, AgarParityConf
             valDict[@"_value"] = @(startPop);
         } else if ([keyName isEqualToString:@"botRelativeSizeAdvantage"]) {
             valDict[@"_value"] = @(1.0);
-        } else if ([keyName isEqualToString:@"maxDecayRateForBots"]) {
-            valDict[@"_value"] = @(0.99922);
+        } else if ([keyName isEqualToString:@"maxDecayRateForPlayer"] || [keyName isEqualToString:@"maxDecayRateForBots"]) {
+            valDict[@"_value"] = @(0.99998);
+        } else if ([keyName isEqualToString:@"baseRadiusForAdaptedDecay"]) {
+            valDict[@"_value"] = @(10000);
         } else if ([keyName isEqualToString:@"maxAllowedMatches"]) {
             valDict[@"_value"] = @(999999);
         } else if ([keyName isEqualToString:@"maxRewardedMatchesPerDay"]) {
@@ -162,6 +227,12 @@ static void PatchOfflineBotsArrayInPlace(NSMutableArray *arr, AgarParityConfig *
         NSMutableDictionary *adv = [entry[@"advantage"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"advantage"] : nil;
         if (adv && adv[@"_value"] != nil) {
             adv[@"_value"] = @(1);
+        }
+        if (cfg.randomizeBotStartMass) {
+            NSMutableDictionary *dw = [entry[@"distWeight"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"distWeight"] : nil;
+            if (dw && dw[@"_value"] != nil) dw[@"_value"] = @(1);
+            double upperMass = fmax(2500.0, fmin(10000.0, cfg.botStartMass));
+            botRadius = sqrt(40.0 + ((double)arc4random_uniform(10000) / 10000.0) * (upperMass - 40.0)) * 10.0;
         }
         NSMutableDictionary *initRad = [entry[@"initialRadius"] isKindOfClass:[NSMutableDictionary class]] ? entry[@"initialRadius"] : nil;
         if (!initRad) continue;
@@ -503,15 +574,34 @@ static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellA
 
 static void HookedOnInputAxisChanged(id self, SEL _cmd, CGPoint axis, BOOL stopped) {
     sActiveArenaView = self;
-    ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, axis, stopped);
+    double mag = hypot(axis.x, axis.y);
+    BOOL effectiveStopped = (mag > 0.015) ? NO : stopped;
+    ((void (*)(id, SEL, CGPoint, BOOL))sOrigOnInputAxisChanged)(self, _cmd, axis, effectiveStopped);
+
+    if (mag > 0.015) {
+        float dx = (float)(axis.x / mag);
+        float dy = (float)(axis.y / mag);
+        Class appCls = NSClassFromString(@"Application");
+        SEL sharedSel = NSSelectorFromString(@"sharedApplication");
+        if (appCls && [appCls respondsToSelector:sharedSel]) {
+            id app = ((id (*)(Class, SEL))objc_msgSend)(appCls, sharedSel);
+            SEL smSel = NSSelectorFromString(@"stateMachine");
+            id sm = (app && [app respondsToSelector:smSel]) ? ((id (*)(id, SEL))objc_msgSend)(app, smSel) : nil;
+            SEL topSel = NSSelectorFromString(@"currentStateInstance");
+            id inst = (sm && [sm respondsToSelector:topSel]) ? ((id (*)(id, SEL))objc_msgSend)(sm, topSel) : nil;
+            SEL sendDirSel = NSSelectorFromString(@"sendDirection:");
+            if (inst && [inst respondsToSelector:sendDirSel]) {
+                ((void (*)(id, SEL, float, float))objc_msgSend)(inst, sendDirSel, dx, dy);
+            }
+        }
+    }
 
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
-        double mag = hypot(axis.x, axis.y);
         float dx = mag > 1e-4 ? (float)(axis.x / mag) : 0.0f;
         float dy = mag > 1e-4 ? (float)(axis.y / mag) : 0.0f;
         float speed = (float)fmin(1.0, mag);
-        [client sendInputX:dx y:dy speed:speed stop:stopped];
+        [client sendInputX:dx y:dy speed:speed stop:effectiveStopped];
     }
 }
 
@@ -554,22 +644,26 @@ static void AgarFireMacroEjectOnce(id stateMachine) {
     SEL onShootSel = NSSelectorFromString(@"onShoot");
     BOOL hasArenaOnShoot = (arenaState && [arenaState respondsToSelector:onShootSel]);
 
-    if (cw && sOrigControlsShootMass) {
-        AgarClearShootCooldowns(cw);
-        ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
-        if (hasArenaOnShoot) {
-            for (NSInteger i = 1; i < pulses; i++) {
-                ((void (*)(id, SEL))objc_msgSend)(arenaState, onShootSel);
-            }
-        } else {
-            for (NSInteger i = 1; i < pulses; i++) {
-                AgarClearShootCooldowns(cw);
-                ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
-            }
+    // Throttle shoot SFX to ~6 Hz so OpenAL channels never choke eat/split/virus audio.
+    static CFTimeInterval sLastMacroSfxTime = 0.0;
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL playSfxNow = (now - sLastMacroSfxTime >= 0.16);
+    if (playSfxNow) sLastMacroSfxTime = now;
+
+    if (hasArenaOnShoot) {
+        NSInteger remaining = pulses;
+        if (playSfxNow && cw && sOrigControlsShootMass) {
+            AgarClearShootCooldowns(cw);
+            ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
+            remaining -= 1;
         }
-    } else if (hasArenaOnShoot) {
-        for (NSInteger i = 0; i < pulses; i++) {
+        for (NSInteger i = 0; i < remaining; i++) {
             ((void (*)(id, SEL))objc_msgSend)(arenaState, onShootSel);
+        }
+    } else if (cw && sOrigControlsShootMass) {
+        for (NSInteger i = 0; i < pulses; i++) {
+            AgarClearShootCooldowns(cw);
+            ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
         }
     }
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
@@ -601,34 +695,13 @@ static void HookedControlsMaybeShootMass(id self, SEL _cmd) {
 
 static void HookedControlsShootMass(id self, SEL _cmd) {
     sActiveControlsWidget = self;
-    static BOOL sInBurst = NO;
     AgarParityConfig *cfg = AgarParityConfig.shared;
     if (cfg.macroEnabled) AgarClearShootCooldowns(self);
     ((void (*)(id, SEL))sOrigControlsShootMass)(self, _cmd);
 
-    if (sInBurst) return;
-
-    NSInteger burst = cfg.macroEnabled ? MAX(1, MIN(cfg.macroBurstCount, 30)) : 1;
-
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
-        [client sendEjectTimes:(uint8_t)burst];
-    }
-
-    if (!cfg.macroEnabled || burst <= 1) return;
-
-    NSInteger intervalMs = MAX(5, MIN(cfg.macroIntervalMs, 250));
-    __weak id weakSelf = self;
-    for (NSInteger i = 1; i < burst; i++) {
-        dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * intervalMs) * NSEC_PER_MSEC);
-        dispatch_after(when, dispatch_get_main_queue(), ^{
-            id strongSelf = weakSelf;
-            if (!strongSelf) return;
-            sInBurst = YES;
-            AgarClearShootCooldowns(strongSelf);
-            ((void (*)(id, SEL))sOrigControlsShootMass)(strongSelf, _cmd);
-            sInBurst = NO;
-        });
+        [client sendEjectTimes:1];
     }
 }
 
@@ -663,6 +736,8 @@ static NSString *AgarCustomBotNameForOwner(uint32_t ownerId, NSString *origName)
     return names[h % names.count];
 }
 
+static NSString *AgarBotSkinIdForOwner(uint32_t ownerId);
+
 static id HookedSoftBodyCellInit(id self,
                                  SEL _cmd,
                                  const void *cellState,
@@ -671,6 +746,12 @@ static id HookedSoftBodyCellInit(id self,
                                  BOOL isPartyCell,
                                  BOOL isSkinEditorCell,
                                  BOOL isSoloLevellingCell) {
+    BOOL isBotCell = NO;
+    uint32_t ownerId = 0;
+    if (cellState) {
+        const uint32_t *ownerPtr = *(const uint32_t * const *)((const uint8_t *)cellState + 0x40);
+        if (ownerPtr) ownerId = *ownerPtr;
+    }
     if (!isShopCell && !isSkinEditorCell && name.length > 0 && AgarParityConfig.shared.blockRealServers) {
         NSString *cfgNick = AgarParityConfig.shared.playerNickname ?: @"";
         NSString *udNick = @"";
@@ -691,16 +772,23 @@ static id HookedSoftBodyCellInit(id self,
         BOOL isMyNick = (cfgNick.length > 0 && [name isEqualToString:cfgNick]) ||
                         (udNick.length > 0 && [name isEqualToString:udNick]);
         if (!isMyNick) {
-            uint32_t ownerId = 0;
-            if (cellState) {
-                const uint32_t *ownerPtr = *(const uint32_t * const *)((const uint8_t *)cellState + 0x40);
-                if (ownerPtr) ownerId = *ownerPtr;
-            }
+            isBotCell = YES;
             name = AgarCustomBotNameForOwner(ownerId, name);
         }
     }
-    return ((id (*)(id, SEL, const void *, NSString *, BOOL, BOOL, BOOL, BOOL))sOrigSoftBodyCellInit)(
+    id cell = ((id (*)(id, SEL, const void *, NSString *, BOOL, BOOL, BOOL, BOOL))sOrigSoftBodyCellInit)(
         self, _cmd, cellState, name, isShopCell, isPartyCell, isSkinEditorCell, isSoloLevellingCell);
+    if (cell && isBotCell && ownerId != 0 && AgarParityConfig.shared.botSkinsEnabled && AgarParityConfig.shared.unlockAllSkins) {
+        NSString *botSkinPid = AgarBotSkinIdForOwner(ownerId);
+        if (botSkinPid.length) {
+            SEL setupSel = NSSelectorFromString(@"setupSkinWithId:isShopCell:");
+            if ([cell respondsToSelector:setupSel]) {
+                std::string sidStr(botSkinPid.UTF8String);
+                ((void (*)(id, SEL, const std::string *, BOOL))objc_msgSend)(cell, setupSel, &sidStr, NO);
+            }
+        }
+    }
+    return cell;
 }
 
 static NSDictionary<NSString *, NSString *> *AgarBundledSkinMap(void) {
@@ -717,6 +805,25 @@ static NSDictionary<NSString *, NSString *> *AgarBundledSkinMap(void) {
         if (!map) map = @{};
     });
     return map;
+}
+
+static NSString *AgarBotSkinIdForOwner(uint32_t ownerId) {
+    static NSArray<NSString *> *botSkins = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSString *> *arr = [NSMutableArray array];
+        for (NSString *pid in AgarBundledSkinMap()) {
+            if ([pid isEqualToString:@"skin_empty"]) continue;
+            if ([pid hasPrefix:@"skin_"]) {
+                [arr addObject:pid];
+            }
+        }
+        [arr sortUsingSelector:@selector(compare:)];
+        botSkins = [arr copy];
+    });
+    if (botSkins.count == 0) return nil;
+    uint32_t h = ownerId * 2654435761U;
+    return botSkins[h % botSkins.count];
 }
 
 static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinIdPtr, BOOL isShopCell) {
@@ -771,16 +878,18 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
 @property (nonatomic, assign) BOOL macroButtonUserPositioned;
 @property (nonatomic, strong) NSTimer *macroFireTimer;
 @property (nonatomic, strong) NSTimer *hudVisibilityTimer;
-@property (nonatomic, strong) UIView *backdropView;
 @property (nonatomic, strong) UIView *panelView;
+@property (nonatomic, strong) UIView *headerView;
+@property (nonatomic, strong) UILabel *headerTitleLabel;
+@property (nonatomic, strong) UIButton *backButton;
+@property (nonatomic, strong) UIScrollView *scrollView;
+@property (nonatomic, assign) NSInteger currentPage;
 @property (nonatomic, strong) UILabel *playerMassLabel;
 @property (nonatomic, strong) UILabel *botMassLabel;
 @property (nonatomic, strong) UILabel *botCountLabel;
 @property (nonatomic, strong) UILabel *zoomLabel;
 @property (nonatomic, strong) UILabel *burstLabel;
 @property (nonatomic, strong) UILabel *intervalLabel;
-@property (nonatomic, strong) UILabel *feedBotLabel;
-@property (nonatomic, strong) UILabel *gameStateLabel;
 @property (nonatomic, strong) UILabel *serverStatusLabel;
 @property (nonatomic, strong) UITextField *hostField;
 @property (nonatomic, strong) UITextField *portField;
@@ -929,14 +1038,25 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 
         if (!self.floatingButton) {
             UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-            btn.frame = CGRectMake(18, 90, 48, 48);
-            btn.layer.cornerRadius = 24;
-            btn.layer.borderWidth = 2.0;
-            btn.layer.borderColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:0.95].CGColor;
-            btn.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.13 alpha:0.88];
-            btn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-            [btn setTitle:@"MOD" forState:UIControlStateNormal];
-            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            btn.frame = CGRectMake(18, 90, 50, 50);
+            btn.backgroundColor = [UIColor clearColor];
+            btn.layer.borderWidth = 0.0;
+            btn.layer.cornerRadius = 0.0;
+            NSString *modHeic = [[NSBundle mainBundle] pathForResource:@"AgarModMenuBtn" ofType:@"heic"];
+            UIImage *modImg = modHeic.length ? [UIImage imageWithContentsOfFile:modHeic] : [UIImage imageNamed:@"AgarModMenuBtn.heic"];
+            if (modImg) {
+                [btn setImage:modImg forState:UIControlStateNormal];
+                btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+                btn.adjustsImageWhenHighlighted = YES;
+            } else {
+                btn.layer.cornerRadius = 25;
+                btn.layer.borderWidth = 2.0;
+                btn.layer.borderColor = [UIColor colorWithRed:0.0 green:1.0 blue:0.0 alpha:1.0].CGColor;
+                btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.75];
+                btn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+                [btn setTitle:@"MOD" forState:UIControlStateNormal];
+                [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            }
             btn.layer.zPosition = 99999;
 
             [btn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
@@ -990,10 +1110,10 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
             [win addSubview:self.floatingButton];
         }
         [win bringSubviewToFront:self.macroButton];
-        [win bringSubviewToFront:self.floatingButton];
-        if (self.backdropView && self.backdropView.superview == win) {
-            [win bringSubviewToFront:self.backdropView];
+        if (self.panelView && self.panelView.superview == win) {
+            [win bringSubviewToFront:self.panelView];
         }
+        [win bringSubviewToFront:self.floatingButton];
         if (!self.hudVisibilityTimer) {
             self.hudVisibilityTimer = [NSTimer scheduledTimerWithTimeInterval:0.35
                                                                        target:self
@@ -1002,7 +1122,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
                                                                       repeats:YES];
         }
         [self updateMacroButtonVisibility];
-        AgarClearBlockingOverlays(win, self.floatingButton, self.backdropView);
+        AgarClearBlockingOverlays(win, self.floatingButton, self.panelView);
     });
 }
 
@@ -1016,6 +1136,21 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     center.x = MAX(28, MIN(bounds.size.width - 28, center.x));
     center.y = MAX(48, MIN(bounds.size.height - 28, center.y));
     self.floatingButton.center = center;
+    [pan setTranslation:CGPointZero inView:win];
+}
+
+- (void)handlePanelDrag:(UIPanGestureRecognizer *)pan {
+    UIWindow *win = self.panelView.window;
+    if (!win) return;
+    CGPoint delta = [pan translationInView:win];
+    CGPoint center = CGPointMake(self.panelView.center.x + delta.x,
+                                 self.panelView.center.y + delta.y);
+    CGRect bounds = win.bounds;
+    CGFloat halfW = self.panelView.bounds.size.width * 0.5;
+    CGFloat halfH = self.panelView.bounds.size.height * 0.5;
+    center.x = MAX(halfW + 4.0, MIN(bounds.size.width - halfW - 4.0, center.x));
+    center.y = MAX(halfH + 16.0, MIN(bounds.size.height - halfH - 4.0, center.y));
+    self.panelView.center = center;
     [pan setTranslation:CGPointZero inView:win];
 }
 
@@ -1077,15 +1212,12 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 - (void)updateMacroButtonVisibility {
     if (!self.macroButton) return;
     BOOL inArena = NO;
-    BOOL panelClosed = (!self.backdropView || self.backdropView.hidden);
-    if (panelClosed) {
-        id sm = [self currentGameStateMachine];
-        SEL topSel = NSSelectorFromString(@"currentStateInstance");
-        if (sm && [sm respondsToSelector:topSel]) {
-            id inst = ((id (*)(id, SEL))objc_msgSend)(sm, topSel);
-            if (inst && [NSStringFromClass([inst class]) containsString:@"ArenaState"]) {
-                inArena = YES;
-            }
+    id sm = [self currentGameStateMachine];
+    SEL topSel = NSSelectorFromString(@"currentStateInstance");
+    if (sm && [sm respondsToSelector:topSel]) {
+        id inst = ((id (*)(id, SEL))objc_msgSend)(sm, topSel);
+        if (inst && [NSStringFromClass([inst class]) containsString:@"ArenaState"]) {
+            inArena = YES;
         }
     }
     BOOL showMacro = (inArena && AgarParityConfig.shared.macroEnabled);
@@ -1105,7 +1237,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 }
 
 - (void)togglePanel {
-    if (self.backdropView && !self.backdropView.hidden) {
+    if (self.panelView && !self.panelView.hidden) {
         [self closePanel];
     } else {
         [self openPanel];
@@ -1114,10 +1246,15 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 
 - (void)closePanel {
     [self.panelView endEditing:YES];
-    self.backdropView.hidden = YES;
     [self.statusTimer invalidate];
     self.statusTimer = nil;
     [AgarParityConfig.shared save];
+    [UIView animateWithDuration:0.30 animations:^{
+        self.panelView.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        (void)finished;
+        self.panelView.hidden = YES;
+    }];
     [self updateMacroButtonVisibility];
 }
 
@@ -1125,17 +1262,24 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     UIWindow *win = [self activeKeyWindow];
     if (!win) return;
 
-    if (!self.backdropView) {
-        [self buildPanelInWindow:win];
+    if (!self.panelView) {
+        [self buildXelahotPanelInWindow:win];
     }
-    if (self.backdropView.superview != win) {
-        [win addSubview:self.backdropView];
+    if (self.panelView.superview != win) {
+        [win addSubview:self.panelView];
     }
-    self.backdropView.frame = win.bounds;
-    self.backdropView.hidden = NO;
-    [self updateMacroButtonVisibility];
-    [win bringSubviewToFront:self.backdropView];
+    if (self.panelView.center.x < 40 || self.panelView.center.y < 40 ||
+        self.panelView.center.x > win.bounds.size.width - 20 || self.panelView.center.y > win.bounds.size.height - 20) {
+        self.panelView.center = CGPointMake(CGRectGetMidX(win.bounds), CGRectGetMidY(win.bounds));
+    }
+    [self goToPage:(self.currentPage >= 1 ? self.currentPage : 1)];
+    self.panelView.hidden = NO;
+    [win bringSubviewToFront:self.panelView];
     [win bringSubviewToFront:self.floatingButton];
+    [UIView animateWithDuration:0.30 animations:^{
+        self.panelView.alpha = 1.0;
+    }];
+    [self updateMacroButtonVisibility];
 
     [self refreshServerStatus];
     [self.statusTimer invalidate];
@@ -1164,288 +1308,478 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     return YES;
 }
 
-- (UILabel *)sectionLabel:(NSString *)title {
-    UILabel *l = [[UILabel alloc] init];
-    l.text = title;
-    l.font = [UIFont boldSystemFontOfSize:13];
-    l.textColor = [UIColor colorWithRed:0.25 green:0.90 blue:0.60 alpha:1.0];
-    return l;
+- (UIFont *)xelahotFont:(CGFloat)size {
+    UIFont *f = [UIFont fontWithName:@"AppleSDGothicNeo-Light" size:size];
+    return f ?: [UIFont systemFontOfSize:size weight:UIFontWeightLight];
 }
 
-- (UIView *)sliderRowWithTitle:(NSString *)title
-                           min:(double)minVal
-                           max:(double)maxVal
-                         value:(double)curVal
-                   valueLabel:(UILabel * __strong *)outLabel
-                        action:(SEL)action {
-    UIStackView *box = [[UIStackView alloc] init];
-    box.axis = UILayoutConstraintAxisVertical;
-    box.spacing = 2;
-
-    UIStackView *top = [[UIStackView alloc] init];
-    top.axis = UILayoutConstraintAxisHorizontal;
-    top.distribution = UIStackViewDistributionEqualSpacing;
-
-    UILabel *left = [[UILabel alloc] init];
-    left.text = title;
-    left.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    left.textColor = [UIColor whiteColor];
-
-    UILabel *right = [[UILabel alloc] init];
-    right.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
-    right.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
-    if (outLabel) *outLabel = right;
-
-    [top addArrangedSubview:left];
-    [top addArrangedSubview:right];
-
-    UISlider *slider = [[UISlider alloc] init];
-    slider.minimumValue = (float)minVal;
-    slider.maximumValue = (float)maxVal;
-    slider.value = (float)curVal;
-    slider.minimumTrackTintColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:1.0];
-    [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
-
-    [box addArrangedSubview:top];
-    [box addArrangedSubview:slider];
-    return box;
+- (void)showInfoAlert:(NSString *)desc {
+    UIWindow *win = [self activeKeyWindow];
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    if (!vc) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Description :" message:desc preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [vc presentViewController:ac animated:YES completion:nil];
 }
 
-- (UIView *)toggleRowWithTitle:(NSString *)title isOn:(BOOL)isOn action:(SEL)action {
-    UIStackView *row = [[UIStackView alloc] init];
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.alignment = UIStackViewAlignmentCenter;
-    row.distribution = UIStackViewDistributionEqualSpacing;
+- (void)onXelahotInfoTap:(UIButton *)sender {
+    NSString *desc = objc_getAssociatedObject(sender, "agar_desc");
+    if (desc.length) [self showInfoAlert:desc];
+}
 
-    UILabel *lbl = [[UILabel alloc] init];
+- (void)onXelahotToggleTap:(UITapGestureRecognizer *)tap {
+    UIView *row = tap.view;
+    if (!row) return;
+    BOOL (^getter)(void) = objc_getAssociatedObject(row, "agar_getter");
+    void (^setter)(BOOL) = objc_getAssociatedObject(row, "agar_setter");
+    if (!getter || !setter) return;
+    BOOL next = !getter();
+    setter(next);
+    row.backgroundColor = next ? [UIColor colorWithRed:0.35 green:0.35 blue:0.35 alpha:0.75] : [UIColor clearColor];
+}
+
+- (void)onXelahotPageTap:(UITapGestureRecognizer *)tap {
+    NSNumber *pg = objc_getAssociatedObject(tap.view, "agar_page");
+    if (pg) [self goToPage:pg.integerValue];
+}
+
+- (void)onBackButton {
+    [self goToPage:1];
+}
+
+- (UIView *)xelahotToggleRow:(NSString *)title
+                         desc:(NSString *)desc
+                        isOn:(BOOL)isOn
+                      getter:(BOOL (^)(void))getter
+                      setter:(void (^)(BOOL))setter
+                           y:(CGFloat)y {
+    UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, 200, 40)];
+    row.backgroundColor = isOn ? [UIColor colorWithRed:0.35 green:0.35 blue:0.35 alpha:0.75] : [UIColor clearColor];
+    row.layer.borderColor = [UIColor whiteColor].CGColor;
+    row.layer.borderWidth = 0.5;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, 154, 40)];
     lbl.text = title;
-    lbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    lbl.font = [self xelahotFont:15];
     lbl.textColor = [UIColor whiteColor];
+    lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    [row addSubview:lbl];
 
-    UISwitch *sw = [[UISwitch alloc] init];
-    sw.on = isOn;
-    sw.onTintColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:1.0];
-    [sw addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    UIButton *infoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    infoBtn.frame = CGRectMake(166, 0, 30, 40);
+    UIImage *infoImg = nil;
+    if (@available(iOS 13.0, *)) infoImg = [UIImage systemImageNamed:@"info.circle"];
+    if (infoImg) {
+        [infoBtn setImage:infoImg forState:UIControlStateNormal];
+        infoBtn.tintColor = [UIColor whiteColor];
+    } else {
+        [infoBtn setTitle:@"i" forState:UIControlStateNormal];
+        [infoBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    }
+    objc_setAssociatedObject(infoBtn, "agar_desc", desc, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [infoBtn addTarget:self action:@selector(onXelahotInfoTap:) forControlEvents:UIControlEventTouchUpInside];
+    [row addSubview:infoBtn];
 
-    [row addArrangedSubview:lbl];
-    [row addArrangedSubview:sw];
+    objc_setAssociatedObject(row, "agar_getter", getter, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(row, "agar_setter", setter, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onXelahotToggleTap:)];
+    [row addGestureRecognizer:tap];
     return row;
 }
 
-- (UITextField *)styledFieldWithText:(NSString *)text placeholder:(NSString *)ph keyboard:(UIKeyboardType)kb {
-    UITextField *tf = [[UITextField alloc] init];
+- (UIView *)xelahotPageRow:(NSString *)title targetPage:(NSInteger)page y:(CGFloat)y {
+    UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, 200, 40)];
+    row.backgroundColor = [UIColor clearColor];
+    row.layer.borderColor = [UIColor whiteColor].CGColor;
+    row.layer.borderWidth = 0.5;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, 155, 40)];
+    lbl.text = title;
+    lbl.font = [self xelahotFont:15];
+    lbl.textColor = [UIColor whiteColor];
+    [row addSubview:lbl];
+
+    UILabel *chev = [[UILabel alloc] initWithFrame:CGRectMake(170, 10, 20, 20)];
+    chev.text = @"›";
+    chev.font = [UIFont boldSystemFontOfSize:19];
+    chev.textColor = [UIColor whiteColor];
+    chev.textAlignment = NSTextAlignmentCenter;
+    [row addSubview:chev];
+
+    objc_setAssociatedObject(row, "agar_page", @(page), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onXelahotPageTap:)];
+    [row addGestureRecognizer:tap];
+    return row;
+}
+
+- (UIView *)xelahotSliderRow:(NSString *)title
+                        desc:(NSString *)desc
+                         min:(double)minVal
+                         max:(double)maxVal
+                       value:(double)curVal
+                  valueLabel:(UILabel * __strong *)outLabel
+                      action:(SEL)action
+                           y:(CGFloat)y {
+    UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, 200, 60)];
+    row.backgroundColor = [UIColor clearColor];
+    row.layer.borderColor = [UIColor whiteColor].CGColor;
+    row.layer.borderWidth = 0.5;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, 160, 32)];
+    lbl.text = title;
+    lbl.font = [self xelahotFont:15];
+    lbl.textColor = [UIColor whiteColor];
+    [row addSubview:lbl];
+
+    UIButton *infoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    infoBtn.frame = CGRectMake(168, 4, 24, 24);
+    UIImage *infoImg = nil;
+    if (@available(iOS 13.0, *)) infoImg = [UIImage systemImageNamed:@"info.circle"];
+    if (infoImg) {
+        [infoBtn setImage:infoImg forState:UIControlStateNormal];
+        infoBtn.tintColor = [UIColor whiteColor];
+    } else {
+        [infoBtn setTitle:@"i" forState:UIControlStateNormal];
+        [infoBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    }
+    objc_setAssociatedObject(infoBtn, "agar_desc", desc, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [infoBtn addTarget:self action:@selector(onXelahotInfoTap:) forControlEvents:UIControlEventTouchUpInside];
+    [row addSubview:infoBtn];
+
+    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(10, 30, 110, 22)];
+    slider.minimumValue = (float)minVal;
+    slider.maximumValue = (float)maxVal;
+    slider.value = (float)curVal;
+    slider.minimumTrackTintColor = [UIColor whiteColor];
+    slider.maximumTrackTintColor = [UIColor whiteColor];
+    [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [row addSubview:slider];
+
+    UILabel *valLbl = [[UILabel alloc] initWithFrame:CGRectMake(125, 30, 68, 22)];
+    valLbl.font = [self xelahotFont:14];
+    valLbl.textColor = [UIColor whiteColor];
+    valLbl.adjustsFontSizeToFitWidth = YES;
+    valLbl.minimumScaleFactor = 0.6;
+    [row addSubview:valLbl];
+    if (outLabel) *outLabel = valLbl;
+
+    return row;
+}
+
+- (UIView *)xelahotTextfieldRow:(NSString *)title
+                           desc:(NSString *)desc
+                           text:(NSString *)text
+                       keyboard:(UIKeyboardType)kb
+                       outField:(UITextField * __strong *)outField
+                              y:(CGFloat)y {
+    UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, 200, 60)];
+    row.backgroundColor = [UIColor clearColor];
+    row.layer.borderColor = [UIColor whiteColor].CGColor;
+    row.layer.borderWidth = 0.5;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, 160, 32)];
+    lbl.text = title;
+    lbl.font = [self xelahotFont:15];
+    lbl.textColor = [UIColor whiteColor];
+    [row addSubview:lbl];
+
+    UIButton *infoBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    infoBtn.frame = CGRectMake(168, 4, 24, 24);
+    UIImage *infoImg = nil;
+    if (@available(iOS 13.0, *)) infoImg = [UIImage systemImageNamed:@"info.circle"];
+    if (infoImg) {
+        [infoBtn setImage:infoImg forState:UIControlStateNormal];
+        infoBtn.tintColor = [UIColor whiteColor];
+    } else {
+        [infoBtn setTitle:@"i" forState:UIControlStateNormal];
+        [infoBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    }
+    objc_setAssociatedObject(infoBtn, "agar_desc", desc, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [infoBtn addTarget:self action:@selector(onXelahotInfoTap:) forControlEvents:UIControlEventTouchUpInside];
+    [row addSubview:infoBtn];
+
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(15, 32, 140, 16)];
     tf.text = text;
-    tf.placeholder = ph;
+    tf.font = [self xelahotFont:14];
+    tf.textColor = [UIColor whiteColor];
+    tf.tintColor = [UIColor whiteColor];
     tf.keyboardType = kb;
     tf.delegate = self;
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
-    tf.textColor = [UIColor whiteColor];
-    tf.font = [UIFont systemFontOfSize:13];
-    tf.layer.cornerRadius = 6;
-    tf.borderStyle = UITextBorderStyleRoundedRect;
     tf.inputAccessoryView = [self keyboardToolbar];
-    return tf;
+    [row addSubview:tf];
+    if (outField) *outField = tf;
+
+    UIView *bottomRule = [[UIView alloc] initWithFrame:CGRectMake(10, 50, 150, 0.5)];
+    bottomRule.backgroundColor = [UIColor whiteColor];
+    [row addSubview:bottomRule];
+
+    UIView *leftTick = [[UIView alloc] initWithFrame:CGRectMake(9.5, 30, 0.5, 20)];
+    leftTick.backgroundColor = [UIColor whiteColor];
+    [row addSubview:leftTick];
+
+    return row;
 }
 
-- (UIButton *)styledButton:(NSString *)title color:(UIColor *)color action:(SEL)action {
-    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-    btn.backgroundColor = color;
-    btn.layer.cornerRadius = 8;
-    btn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-    [btn setTitle:title forState:UIControlStateNormal];
-    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [btn.heightAnchor constraintEqualToConstant:36].active = YES;
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return btn;
+- (UIView *)xelahotActionRow:(NSString *)title color:(UIColor *)color action:(SEL)action y:(CGFloat)y {
+    UIButton *row = [UIButton buttonWithType:UIButtonTypeSystem];
+    row.frame = CGRectMake(0, y, 200, 40);
+    row.backgroundColor = [UIColor clearColor];
+    row.layer.borderColor = [UIColor whiteColor].CGColor;
+    row.layer.borderWidth = 0.5;
+    row.titleLabel.font = [self xelahotFont:15];
+    [row setTitle:title forState:UIControlStateNormal];
+    [row setTitleColor:(color ?: [UIColor colorWithRed:0.0 green:1.0 blue:0.0 alpha:1.0]) forState:UIControlStateNormal];
+    [row addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return row;
 }
 
-- (void)buildPanelInWindow:(UIWindow *)win {
-    AgarParityConfig *cfg = AgarParityConfig.shared;
-
-    UIView *bg = [[UIView alloc] initWithFrame:win.bounds];
-    bg.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
-    bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    bg.layer.zPosition = 99990;
-    self.backdropView = bg;
-
-    UIView *panel = [[UIView alloc] init];
-    panel.translatesAutoresizingMaskIntoConstraints = NO;
-    panel.backgroundColor = [UIColor colorWithRed:0.09 green:0.11 blue:0.15 alpha:0.97];
-    panel.layer.cornerRadius = 14;
-    panel.layer.borderWidth = 1.5;
-    panel.layer.borderColor = [UIColor colorWithRed:0.20 green:0.86 blue:0.55 alpha:0.65].CGColor;
-    [bg addSubview:panel];
+- (void)buildXelahotPanelInWindow:(UIWindow *)win {
+    CGFloat w = 200.0;
+    CGFloat h = 250.0;
+    UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(CGRectGetMidX(win.bounds) - w * 0.5,
+                                                             CGRectGetMidY(win.bounds) - h * 0.5, w, h)];
+    panel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.75];
+    panel.layer.cornerRadius = 0.0;
+    panel.layer.borderWidth = 2.5;
+    panel.layer.borderColor = [UIColor colorWithRed:0.0 green:1.0 blue:0.0 alpha:1.0].CGColor;
+    panel.layer.zPosition = 99999;
+    panel.alpha = 0.0;
+    panel.hidden = YES;
     self.panelView = panel;
 
-    [NSLayoutConstraint activateConstraints:@[
-        [panel.centerXAnchor constraintEqualToAnchor:bg.centerXAnchor],
-        [panel.centerYAnchor constraintEqualToAnchor:bg.centerYAnchor],
-        [panel.widthAnchor constraintLessThanOrEqualToConstant:400],
-        [panel.widthAnchor constraintEqualToAnchor:bg.widthAnchor multiplier:0.90],
-        [panel.heightAnchor constraintLessThanOrEqualToAnchor:bg.heightAnchor multiplier:0.82]
-    ]];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 50)];
+    header.backgroundColor = [UIColor clearColor];
+    [panel addSubview:header];
+    self.headerView = header;
 
-    UIStackView *header = [[UIStackView alloc] init];
-    header.translatesAutoresizingMaskIntoConstraints = NO;
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.alignment = UIStackViewAlignmentCenter;
-    header.distribution = UIStackViewDistributionEqualSpacing;
+    UIView *grab = [[UIView alloc] initWithFrame:CGRectMake(50, 4, 100, 2)];
+    grab.backgroundColor = [UIColor whiteColor];
+    grab.layer.cornerRadius = 1.0;
+    [header addSubview:grab];
 
-    UILabel *titleLbl = [[UILabel alloc] init];
-    titleLbl.text = @"Agar.io 1:1 Mod Menu";
-    titleLbl.font = [UIFont boldSystemFontOfSize:16];
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(32, 12, 136, 28)];
+    titleLbl.text = @"Agar.io Mod";
+    titleLbl.font = [self xelahotFont:17];
     titleLbl.textColor = [UIColor whiteColor];
+    titleLbl.textAlignment = NSTextAlignmentCenter;
+    [header addSubview:titleLbl];
+    self.headerTitleLabel = titleLbl;
+
+    UIButton *backBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    backBtn.frame = CGRectMake(10, 15, 20, 20);
+    [backBtn setTitle:@"‹" forState:UIControlStateNormal];
+    backBtn.titleLabel.font = [UIFont boldSystemFontOfSize:20];
+    [backBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [backBtn addTarget:self action:@selector(onBackButton) forControlEvents:UIControlEventTouchUpInside];
+    backBtn.hidden = YES;
+    [header addSubview:backBtn];
+    self.backButton = backBtn;
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
+    closeBtn.frame = CGRectMake(w - 30, 15, 20, 20);
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
-    [closeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0] forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(closePanel) forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:closeBtn];
 
-    [header addArrangedSubview:titleLbl];
-    [header addArrangedSubview:closeBtn];
-    [panel addSubview:header];
+    UIView *divider = [[UIView alloc] initWithFrame:CGRectMake(0, 48.75, w, 1.25)];
+    divider.backgroundColor = [UIColor colorWithRed:0.0 green:1.0 blue:0.0 alpha:1.0];
+    [header addSubview:divider];
 
-    UIScrollView *scroll = [[UIScrollView alloc] init];
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    UIPanGestureRecognizer *pdrag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanelDrag:)];
+    [header addGestureRecognizer:pdrag];
+    UITapGestureRecognizer *dtap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(closePanel)];
+    dtap.numberOfTapsRequired = 2;
+    [header addGestureRecognizer:dtap];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 50, w, h - 50)];
+    scroll.showsVerticalScrollIndicator = NO;
+    scroll.showsHorizontalScrollIndicator = NO;
     [panel addSubview:scroll];
+    self.scrollView = scroll;
 
-    NSLayoutConstraint *prefH = [panel.heightAnchor constraintEqualToConstant:500];
-    prefH.priority = UILayoutPriorityDefaultHigh;
+    self.currentPage = 1;
+    [self goToPage:1];
+}
 
-    [NSLayoutConstraint activateConstraints:@[
-        [header.topAnchor constraintEqualToAnchor:panel.topAnchor constant:12],
-        [header.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16],
-        [header.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16],
-        [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
-        [scroll.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor],
-        [scroll.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-12],
-        prefH
-    ]];
+- (void)goToPage:(NSInteger)page {
+    self.currentPage = page;
+    self.backButton.hidden = (page == 1);
+    NSArray<NSString *> *titles = @[@"", @"Agar.io Mod", @"Macro", @"Gameplay", @"Bots", @"Server / Party", @"Actions"];
+    self.headerTitleLabel.text = (page >= 1 && page < (NSInteger)titles.count) ? titles[(NSUInteger)page] : @"Agar.io Mod";
 
-    UIStackView *stack = [[UIStackView alloc] init];
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 10;
-    [scroll addSubview:stack];
+    for (UIView *sub in [self.scrollView.subviews copy]) {
+        [sub removeFromSuperview];
+    }
 
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:scroll.topAnchor constant:4],
-        [stack.bottomAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:-12],
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.leadingAnchor constant:16],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.trailingAnchor constant:-16],
-        [stack.widthAnchor constraintEqualToAnchor:scroll.widthAnchor constant:-32]
-    ]];
+    AgarParityConfig *cfg = AgarParityConfig.shared;
+    CGFloat y = 0.0;
+    __weak typeof(self) weakSelf = self;
 
-    [stack addArrangedSubview:[self sectionLabel:@"QUICK LAUNCH"]];
-    UILabel *gsLbl = [[UILabel alloc] init];
-    gsLbl.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
-    gsLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
-    gsLbl.numberOfLines = 6;
-    gsLbl.text = @"State: ...";
-    self.gameStateLabel = gsLbl;
-    [stack addArrangedSubview:gsLbl];
+    if (page == 2) {
+        UILabel *l5 = nil, *l6 = nil;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Eject Amount"
+                                                     desc:@"Shots queued per macro tick (1 to 30)."
+                                                      min:1 max:30 value:cfg.macroBurstCount valueLabel:&l5 action:@selector(onBurstCount:) y:y]];
+        y += 60;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Fire Interval"
+                                                     desc:@"Delay in milliseconds between macro volleys."
+                                                      min:5 max:120 value:cfg.macroIntervalMs valueLabel:&l6 action:@selector(onIntervalMs:) y:y]];
+        y += 60;
+        self.burstLabel = l5;
+        self.intervalLabel = l6;
+    } else if (page == 3) {
+        UILabel *l1 = nil, *l4 = nil;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Start Mass"
+                                                     desc:@"Player starting mass in offline mode (10 to 10000)."
+                                                      min:10 max:10000 value:cfg.playerStartMass valueLabel:&l1 action:@selector(onPlayerMass:) y:y]];
+        y += 60;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Zoom Out"
+                                                     desc:@"Camera zoom multiplier in arena."
+                                                      min:0.25 max:3.0 value:cfg.zoomMultiplier valueLabel:&l4 action:@selector(onZoom:) y:y]];
+        y += 60;
+        self.playerMassLabel = l1;
+        self.zoomLabel = l4;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Apply & Reload" color:nil action:@selector(onApplyConfig) y:y]];
+        y += 40;
+    } else if (page == 4) {
+        UILabel *l2 = nil, *l3 = nil;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Bot Count"
+                                                     desc:@"Max bots in offline arena (5 to 120)."
+                                                      min:5 max:120 value:cfg.botCount valueLabel:&l3 action:@selector(onBotCount:) y:y]];
+        y += 60;
+        [self.scrollView addSubview:[self xelahotSliderRow:@"Bot Start Mass"
+                                                     desc:@"Starting mass for offline bots (10 to 10000)."
+                                                      min:10 max:10000 value:cfg.botStartMass valueLabel:&l2 action:@selector(onBotMass:) y:y]];
+        y += 60;
+        self.botCountLabel = l3;
+        self.botMassLabel = l2;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Random Bot Mass"
+                                                     desc:@"Randomizes bot spawn sizes across tiers (40 up to Bot Start Mass / 2500+)."
+                                                     isOn:cfg.randomizeBotStartMass
+                                                   getter:^BOOL{ return AgarParityConfig.shared.randomizeBotStartMass; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.randomizeBotStartMass = v;
+                                                       [AgarParityConfig.shared save];
+                                                       [weakSelf reloadGameplaySettingsNow];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Bot Skins"
+                                                     desc:@"Lets bots wear random official skins."
+                                                     isOn:cfg.botSkinsEnabled
+                                                   getter:^BOOL{ return AgarParityConfig.shared.botSkinsEnabled; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.botSkinsEnabled = v;
+                                                       [AgarParityConfig.shared save];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Apply & Reload" color:nil action:@selector(onApplyConfig) y:y]];
+        y += 40;
+    } else if (page == 5) {
+        UITextField *hf = nil, *pf = nil, *nf = nil, *ptf = nil;
+        [self.scrollView addSubview:[self xelahotTextfieldRow:@"Server Host" desc:@"Custom server IP or hostname." text:cfg.customServerHost keyboard:UIKeyboardTypeURL outField:&hf y:y]];
+        y += 60;
+        [self.scrollView addSubview:[self xelahotTextfieldRow:@"Port" desc:@"Custom server port." text:[NSString stringWithFormat:@"%ld", (long)cfg.customServerPort] keyboard:UIKeyboardTypeNumberPad outField:&pf y:y]];
+        y += 60;
+        [self.scrollView addSubview:[self xelahotTextfieldRow:@"Nickname" desc:@"Player name." text:cfg.playerNickname keyboard:UIKeyboardTypeDefault outField:&nf y:y]];
+        y += 60;
+        [self.scrollView addSubview:[self xelahotTextfieldRow:@"Party Code" desc:@"6-character party room code." text:cfg.partyCode keyboard:UIKeyboardTypeASCIICapable outField:&ptf y:y]];
+        y += 60;
+        self.hostField = hf;
+        self.portField = pf;
+        self.nickField = nf;
+        self.partyField = ptf;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Connect Server" color:nil action:@selector(onConnectServer) y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Create Party" color:[UIColor whiteColor] action:@selector(onCreateParty) y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Disconnect" color:[UIColor colorWithRed:1 green:0.45 blue:0.45 alpha:1] action:@selector(onDisconnectServer) y:y]];
+        y += 40;
+    } else if (page == 6) {
+        [self.scrollView addSubview:[self xelahotActionRow:@"Play Offline" color:nil action:@selector(onQuickPlayOffline) y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Main Menu" color:[UIColor whiteColor] action:@selector(onQuickMainMenu) y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Skins Shop" color:[UIColor whiteColor] action:@selector(onQuickSkins) y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotActionRow:@"Clear Overlays" color:[UIColor whiteColor] action:@selector(onClearOverlay) y:y]];
+        y += 40;
+        UILabel *st = [[UILabel alloc] initWithFrame:CGRectMake(8, y + 4, 184, 34)];
+        st.font = [self xelahotFont:11];
+        st.textColor = [UIColor colorWithWhite:0.85 alpha:1];
+        st.numberOfLines = 2;
+        [self.scrollView addSubview:st];
+        self.serverStatusLabel = st;
+        y += 40;
+    } else {
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Macro Button"
+                                                     desc:@"Shows the fast-eject button in arena."
+                                                     isOn:cfg.macroEnabled
+                                                   getter:^BOOL{ return AgarParityConfig.shared.macroEnabled; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.macroEnabled = v;
+                                                       [AgarParityConfig.shared save];
+                                                       [weakSelf updateMacroButtonVisibility];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Unlock Skins"
+                                                     desc:@"Unlocks all 1900+ official skins offline."
+                                                     isOn:cfg.unlockAllSkins
+                                                   getter:^BOOL{ return AgarParityConfig.shared.unlockAllSkins; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.unlockAllSkins = v;
+                                                       [AgarParityConfig.shared save];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Unlock Emojis"
+                                                     desc:@"Shows all arena emotes offline."
+                                                     isOn:cfg.unlockAllEmojis
+                                                   getter:^BOOL{ return AgarParityConfig.shared.unlockAllEmojis; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.unlockAllEmojis = v;
+                                                       [AgarParityConfig.shared save];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"3x Mass Boost"
+                                                     desc:@"Multiplies player starting mass by 3x."
+                                                     isOn:cfg.massBoostActive
+                                                   getter:^BOOL{ return AgarParityConfig.shared.massBoostActive; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.massBoostActive = v;
+                                                       [AgarParityConfig.shared save];
+                                                       [weakSelf reloadGameplaySettingsNow];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"3x XP Boost"
+                                                     desc:@"Enables 3x XP boost status."
+                                                     isOn:cfg.xpBoostActive
+                                                   getter:^BOOL{ return AgarParityConfig.shared.xpBoostActive; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.xpBoostActive = v;
+                                                       [AgarParityConfig.shared save];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotToggleRow:@"Block Live"
+                                                     desc:@"Routes Play Classic to local offline engine."
+                                                     isOn:cfg.blockRealServers
+                                                   getter:^BOOL{ return AgarParityConfig.shared.blockRealServers; }
+                                                   setter:^(BOOL v){
+                                                       AgarParityConfig.shared.blockRealServers = v;
+                                                       [AgarParityConfig.shared save];
+                                                   } y:y]];
+        y += 40;
+        [self.scrollView addSubview:[self xelahotPageRow:@"Macro" targetPage:2 y:y]]; y += 40;
+        [self.scrollView addSubview:[self xelahotPageRow:@"Gameplay" targetPage:3 y:y]]; y += 40;
+        [self.scrollView addSubview:[self xelahotPageRow:@"Bots" targetPage:4 y:y]]; y += 40;
+        [self.scrollView addSubview:[self xelahotPageRow:@"Server / Party" targetPage:5 y:y]]; y += 40;
+        [self.scrollView addSubview:[self xelahotPageRow:@"Quick Actions" targetPage:6 y:y]]; y += 40;
+    }
 
-    UIStackView *qlRow = [[UIStackView alloc] init];
-    qlRow.axis = UILayoutConstraintAxisHorizontal;
-    qlRow.spacing = 8;
-    qlRow.distribution = UIStackViewDistributionFillEqually;
-    [qlRow addArrangedSubview:[self styledButton:@"Play Offline Classic" color:[UIColor colorWithRed:0.15 green:0.68 blue:0.42 alpha:1.0] action:@selector(onQuickPlayOffline)]];
-    [qlRow addArrangedSubview:[self styledButton:@"Main Menu" color:[UIColor colorWithRed:0.22 green:0.46 blue:0.82 alpha:1.0] action:@selector(onQuickMainMenu)]];
-    [stack addArrangedSubview:qlRow];
-
-    UIStackView *qlRow2 = [[UIStackView alloc] init];
-    qlRow2.axis = UILayoutConstraintAxisHorizontal;
-    qlRow2.spacing = 8;
-    qlRow2.distribution = UIStackViewDistributionFillEqually;
-    [qlRow2 addArrangedSubview:[self styledButton:@"Open Skins Shop" color:[UIColor colorWithRed:0.55 green:0.35 blue:0.78 alpha:1.0] action:@selector(onQuickSkins)]];
-    [qlRow2 addArrangedSubview:[self styledButton:@"Clear Overlay" color:[UIColor colorWithRed:0.75 green:0.35 blue:0.20 alpha:1.0] action:@selector(onClearOverlay)]];
-    [stack addArrangedSubview:qlRow2];
-
-    [stack addArrangedSubview:[self sectionLabel:@"OFFLINE ENGINE & CAMERA"]];
-    UILabel *l1 = nil, *l2 = nil, *l3 = nil, *l4 = nil;
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Player Start Mass" min:10 max:2000 value:cfg.playerStartMass valueLabel:&l1 action:@selector(onPlayerMass:)]];
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Bot Start Mass" min:10 max:500 value:cfg.botStartMass valueLabel:&l2 action:@selector(onBotMass:)]];
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Bot Count" min:5 max:120 value:cfg.botCount valueLabel:&l3 action:@selector(onBotCount:)]];
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Camera Zoom" min:0.35 max:2.0 value:cfg.zoomMultiplier valueLabel:&l4 action:@selector(onZoom:)]];
-    self.playerMassLabel = l1;
-    self.botMassLabel = l2;
-    self.botCountLabel = l3;
-    self.zoomLabel = l4;
-
-    [stack addArrangedSubview:[self styledButton:@"Apply Offline Config (Live Reload)" color:[UIColor colorWithRed:0.18 green:0.52 blue:0.86 alpha:1.0] action:@selector(onApplyConfig)]];
-
-    [stack addArrangedSubview:[self sectionLabel:@"MACRO & UNLOCKS"]];
-    [stack addArrangedSubview:[self toggleRowWithTitle:@"Macro Eject Burst" isOn:cfg.macroEnabled action:@selector(onToggleMacro:)]];
-    UILabel *l5 = nil, *l6 = nil;
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Burst Count" min:1 max:30 value:cfg.macroBurstCount valueLabel:&l5 action:@selector(onBurstCount:)]];
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Macro Interval (ms)" min:5 max:120 value:cfg.macroIntervalMs valueLabel:&l6 action:@selector(onIntervalMs:)]];
-    self.burstLabel = l5;
-    self.intervalLabel = l6;
-
-    [stack addArrangedSubview:[self toggleRowWithTitle:@"Unlock All Skins" isOn:cfg.unlockAllSkins action:@selector(onToggleSkins:)]];
-    [stack addArrangedSubview:[self toggleRowWithTitle:@"Unlock All Emotes" isOn:cfg.unlockAllEmojis action:@selector(onToggleEmojis:)]];
-    [stack addArrangedSubview:[self toggleRowWithTitle:@"3x Mass Boost Active" isOn:cfg.massBoostActive action:@selector(onToggleMassBoost:)]];
-    [stack addArrangedSubview:[self toggleRowWithTitle:@"3x XP Boost Active" isOn:cfg.xpBoostActive action:@selector(onToggleXpBoost:)]];
-    [stack addArrangedSubview:[self toggleRowWithTitle:@"Block Miniclip / Ad Servers" isOn:cfg.blockRealServers action:@selector(onToggleBlockServers:)]];
-
-    UILabel *walletInfo = [[UILabel alloc] init];
-    walletInfo.text = [NSString stringWithFormat:@"Level %ld | %lu Coins | %lu DNA",
-                       (long)cfg.playerLevel, (unsigned long)cfg.freeCoins, (unsigned long)cfg.freeDNA];
-    walletInfo.font = [UIFont systemFontOfSize:12];
-    walletInfo.textColor = [UIColor colorWithRed:1.0 green:0.82 blue:0.30 alpha:1.0];
-    [stack addArrangedSubview:walletInfo];
-
-    [stack addArrangedSubview:[self sectionLabel:@"CUSTOM SERVER & PARTY (MacroProtocol v4)"]];
-    self.hostField = [self styledFieldWithText:cfg.customServerHost placeholder:@"Host / IP (e.g. 192.168.1.50)" keyboard:UIKeyboardTypeURL];
-    self.portField = [self styledFieldWithText:[NSString stringWithFormat:@"%ld", (long)cfg.customServerPort] placeholder:@"34567" keyboard:UIKeyboardTypeNumberPad];
-    self.nickField = [self styledFieldWithText:cfg.playerNickname placeholder:@"Nickname" keyboard:UIKeyboardTypeDefault];
-    self.partyField = [self styledFieldWithText:cfg.partyCode placeholder:@"Party Code (6 chars, blank=none)" keyboard:UIKeyboardTypeASCIICapable];
-    self.partyField.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
-    [stack addArrangedSubview:self.hostField];
-    [stack addArrangedSubview:self.portField];
-    [stack addArrangedSubview:self.nickField];
-    [stack addArrangedSubview:self.partyField];
-
-    UIStackView *partyRow = [[UIStackView alloc] init];
-    partyRow.axis = UILayoutConstraintAxisHorizontal;
-    partyRow.spacing = 6;
-    partyRow.distribution = UIStackViewDistributionFillEqually;
-    [partyRow addArrangedSubview:[self styledButton:@"Create Party" color:[UIColor colorWithRed:0.20 green:0.60 blue:0.78 alpha:1.0] action:@selector(onCreateParty)]];
-    [partyRow addArrangedSubview:[self styledButton:@"Join Party" color:[UIColor colorWithRed:0.35 green:0.55 blue:0.85 alpha:1.0] action:@selector(onJoinParty)]];
-    [partyRow addArrangedSubview:[self styledButton:@"Leave Party" color:[UIColor colorWithRed:0.50 green:0.30 blue:0.35 alpha:1.0] action:@selector(onLeaveParty)]];
-    [stack addArrangedSubview:partyRow];
-
-    UILabel *l7 = nil;
-    [stack addArrangedSubview:[self sliderRowWithTitle:@"Custom Server Feed Bots" min:0 max:25 value:cfg.feedBotCount valueLabel:&l7 action:@selector(onFeedBots:)]];
-    self.feedBotLabel = l7;
-
-    UILabel *statusLbl = [[UILabel alloc] init];
-    statusLbl.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
-    statusLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
-    statusLbl.numberOfLines = 2;
-    self.serverStatusLabel = statusLbl;
-    [stack addArrangedSubview:statusLbl];
-
-    UIStackView *btnRow1 = [[UIStackView alloc] init];
-    btnRow1.axis = UILayoutConstraintAxisHorizontal;
-    btnRow1.spacing = 8;
-    btnRow1.distribution = UIStackViewDistributionFillEqually;
-    [btnRow1 addArrangedSubview:[self styledButton:@"Connect" color:[UIColor colorWithRed:0.15 green:0.68 blue:0.42 alpha:1.0] action:@selector(onConnectServer)]];
-    [btnRow1 addArrangedSubview:[self styledButton:@"Disconnect" color:[UIColor colorWithRed:0.65 green:0.25 blue:0.25 alpha:1.0] action:@selector(onDisconnectServer)]];
-    [stack addArrangedSubview:btnRow1];
-
-    UIStackView *btnRow2 = [[UIStackView alloc] init];
-    btnRow2.axis = UILayoutConstraintAxisHorizontal;
-    btnRow2.spacing = 8;
-    btnRow2.distribution = UIStackViewDistributionFillEqually;
-    [btnRow2 addArrangedSubview:[self styledButton:@"Respawn" color:[UIColor colorWithRed:0.28 green:0.44 blue:0.78 alpha:1.0] action:@selector(onRespawnServer)]];
-    [btnRow2 addArrangedSubview:[self styledButton:@"Send Feed Bots" color:[UIColor colorWithRed:0.65 green:0.45 blue:0.15 alpha:1.0] action:@selector(onSendFeedBots)]];
-    [stack addArrangedSubview:btnRow2];
-
+    self.scrollView.contentSize = CGSizeMake(200.0, MAX(200.0, y));
     [self updateSliderLabels];
 }
 
@@ -1457,11 +1791,10 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     self.zoomLabel.text = [NSString stringWithFormat:@"%.2fx", cfg.zoomMultiplier];
     self.burstLabel.text = [NSString stringWithFormat:@"%ldx", (long)cfg.macroBurstCount];
     self.intervalLabel.text = [NSString stringWithFormat:@"%ld ms", (long)cfg.macroIntervalMs];
-    self.feedBotLabel.text = [NSString stringWithFormat:@"%ld", (long)cfg.feedBotCount];
 }
 
-- (void)onPlayerMass:(UISlider *)s { AgarParityConfig.shared.playerStartMass = round(s.value / 5.0) * 5.0; [self updateSliderLabels]; }
-- (void)onBotMass:(UISlider *)s { AgarParityConfig.shared.botStartMass = round(s.value / 5.0) * 5.0; [self updateSliderLabels]; }
+- (void)onPlayerMass:(UISlider *)s { AgarParityConfig.shared.playerStartMass = round(s.value / 10.0) * 10.0; [self updateSliderLabels]; }
+- (void)onBotMass:(UISlider *)s { AgarParityConfig.shared.botStartMass = round(s.value / 10.0) * 10.0; [self updateSliderLabels]; }
 - (void)onBotCount:(UISlider *)s { AgarParityConfig.shared.botCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
 - (void)onZoom:(UISlider *)s { AgarParityConfig.shared.zoomMultiplier = s.value; [self updateSliderLabels]; }
 - (void)onBurstCount:(UISlider *)s { AgarParityConfig.shared.macroBurstCount = (NSInteger)llroundf(s.value); [self updateSliderLabels]; }
@@ -1594,7 +1927,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 }
 
 - (void)onClearOverlay {
-    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.panelView);
     [self refreshServerStatus];
 }
 
@@ -1603,7 +1936,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
     AgarEnsurePostLoginServices();
     [AgarParityConfig.shared save];
     [self reloadGameplaySettingsNow];
-    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.panelView);
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -1616,7 +1949,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
 - (void)onQuickMainMenu {
     [self closePanel];
     AgarEnsurePostLoginServices();
-    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
+    AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.panelView);
     id sm = [self currentGameStateMachine];
     if (!sm) return;
     [self dismissLoadingStateIfStacked:sm];
@@ -1631,7 +1964,7 @@ static CGRect AgarDefaultMacroButtonFrame(UIWindow *win) {
             id mm = ((id (*)(id, SEL, unsigned int))objc_msgSend)(curSm, instSel, 1);
             AgarKickMenuMainVisibleObj(mm);
         }
-        AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.backdropView);
+        AgarClearBlockingOverlays([self activeKeyWindow], self.floatingButton, self.panelView);
     });
 }
 
@@ -1696,7 +2029,7 @@ static BOOL AgarNodeVisibleFlag(id node) {
         if (rootV) {
             NSMutableArray<NSString *> *parts = [NSMutableArray array];
             for (UIView *sub in rootV.subviews) {
-                if (sub == self.floatingButton || sub == self.backdropView) continue;
+                if (sub == self.floatingButton || sub == self.panelView) continue;
                 if (!sub.hidden && sub.alpha > 0.01) {
                     [parts addObject:[NSString stringWithFormat:@"%@(%.0fx%.0f)",
                                       NSStringFromClass([sub class]), sub.frame.size.width, sub.frame.size.height]];
@@ -1729,15 +2062,11 @@ static BOOL AgarNodeVisibleFlag(id node) {
             }
             ccSummary = [NSString stringWithFormat:@"\nCC: %@", ccParts.count ? [ccParts componentsJoinedByString:@" "] : @"none"];
         }
-
-        self.gameStateLabel.text = [NSString stringWithFormat:@"State: %u (%@)%@%@%@", curId, clsName, extra, uiSummary, ccSummary];
-    } else {
-        self.gameStateLabel.text = @"State: unavailable";
     }
 
     AgarMacroServerClient *c = AgarMacroServerClient.shared;
-    self.serverStatusLabel.text = [NSString stringWithFormat:@"%@\nPing: %.0f ms | Server Mass: %.0f (%ld cells)",
-                                   c.statusText ?: @"Disconnected",
+    self.serverStatusLabel.text = [NSString stringWithFormat:@"%@\nPing: %.0f ms | Mass: %.0f (%ld)",
+                                   c.statusText ?: @"Offline",
                                    c.pingMs,
                                    c.playerMass,
                                    (long)c.liveCellCount];

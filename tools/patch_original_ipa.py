@@ -281,8 +281,12 @@ def patch_offline_configs(app_dir: Path) -> None:
                     v["_value"] = "YES"
                 elif k == "botRelativeSizeAdvantage":
                     v["_value"] = 1.0
+                elif k == "maxDecayRateForPlayer":
+                    v["_value"] = 0.99998
                 elif k == "maxDecayRateForBots":
-                    v["_value"] = 0.99922
+                    v["_value"] = 0.99998
+                elif k == "baseRadiusForAdaptedDecay":
+                    v["_value"] = 10000
                 elif k == "maxBotsInArena":
                     v["_value"] = 45
                 elif k == "startingPopulationSize":
@@ -437,6 +441,20 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
         plistlib.dump(bundled_map, f, fmt=plistlib.FMT_BINARY)
     print(f"[skins] Bundled {copied_cache} official cache PNGs + {copied_zip} orig_zip fallbacks -> AgarBundledSkins.plist ({len(bundled_map)} entries)")
 
+    spine_cache_dir = official_cache_dir / "spine"
+    if spine_cache_dir.is_dir():
+        spine_copied = 0
+        for sf in spine_cache_dir.iterdir():
+            if not sf.is_file():
+                continue
+            if sf.suffix.lower() not in (".png", ".atlas", ".json"):
+                continue
+            if sf.name == "SkinEffects.json" and (app_dir / sf.name).exists():
+                continue
+            shutil.copy2(sf, app_dir / sf.name)
+            spine_copied += 1
+        print(f"[spine] Bundled {spine_copied} Mystery Spine skin files (.png/.atlas/.json)")
+
     # Bundle multi-scale fallback emoji PNGs so every emoji sprite matches resourcePacksConfig scales cleanly
     vp_plist = app_dir / "Slice_Visual - Products.plist"
     if vp_plist.exists():
@@ -506,6 +524,10 @@ def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:
         if macro_heic.is_file():
             shutil.copy2(macro_heic, staged_app / "AgarMacroButton.heic")
             print("[assets] Copied Swift parity macro icon -> AgarMacroButton.heic")
+        mod_btn_heic = repo_root / "Assets.xcassets" / "Mod Menu Assets" / "mod-menu-btn.imageset" / "Image Asset.heic"
+        if mod_btn_heic.is_file():
+            shutil.copy2(mod_btn_heic, staged_app / "AgarModMenuBtn.heic")
+            print("[assets] Copied Swift parity mod menu icon -> AgarModMenuBtn.heic")
 
         exe_path = staged_app / "agar.io"
         inject_load_dylib(exe_path)

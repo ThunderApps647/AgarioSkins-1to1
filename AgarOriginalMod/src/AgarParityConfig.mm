@@ -3,6 +3,8 @@
 
 static NSString * const kKeyStartMass       = @"agar_mod_playerStartMass";
 static NSString * const kKeyBotStartMass    = @"agar_mod_botStartMass";
+static NSString * const kKeyRandomBotMass   = @"agar_mod_randomizeBotStartMass";
+static NSString * const kKeyBotSkins        = @"agar_mod_botSkinsEnabled";
 static NSString * const kKeyBotCount        = @"agar_mod_botCount";
 static NSString * const kKeyZoomMult        = @"agar_mod_zoomMultiplier";
 static NSString * const kKeyMacroEnabled    = @"agar_mod_macroEnabled";
@@ -41,6 +43,8 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
         [ud registerDefaults:@{
             kKeyStartMass: @(10.0),
             kKeyBotStartMass: @(40.0),
+            kKeyRandomBotMass: @(NO),
+            kKeyBotSkins: @(YES),
             kKeyBotCount: @(60),
             kKeyZoomMult: @(1.0),
             kKeyMacroEnabled: @(YES),
@@ -61,8 +65,10 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
             kKeyXpBoostActive: @(YES),
             kKeyPartyCode: @""
         }];
-        _playerStartMass = [ud doubleForKey:kKeyStartMass];
-        _botStartMass = [ud doubleForKey:kKeyBotStartMass];
+        _playerStartMass = fmin(10000.0, fmax(10.0, [ud doubleForKey:kKeyStartMass]));
+        _botStartMass = fmin(10000.0, fmax(10.0, [ud doubleForKey:kKeyBotStartMass]));
+        _randomizeBotStartMass = [ud boolForKey:kKeyRandomBotMass];
+        _botSkinsEnabled = [ud boolForKey:kKeyBotSkins];
         _botCount = [ud integerForKey:kKeyBotCount];
         _zoomMultiplier = [ud doubleForKey:kKeyZoomMult];
         _macroEnabled = [ud boolForKey:kKeyMacroEnabled];
@@ -90,6 +96,8 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setDouble:_playerStartMass forKey:kKeyStartMass];
     [ud setDouble:_botStartMass forKey:kKeyBotStartMass];
+    [ud setBool:_randomizeBotStartMass forKey:kKeyRandomBotMass];
+    [ud setBool:_botSkinsEnabled forKey:kKeyBotSkins];
     [ud setInteger:_botCount forKey:kKeyBotCount];
     [ud setDouble:_zoomMultiplier forKey:kKeyZoomMult];
     [ud setBool:_macroEnabled forKey:kKeyMacroEnabled];
@@ -113,12 +121,12 @@ static NSString * const kKeyPartyCode       = @"agar_mod_partyCode";
 }
 
 - (double)playerStartRadius {
-    double m = fmax(10.0, _playerStartMass);
+    double m = fmin(10000.0, fmax(10.0, _playerStartMass));
     return sqrt(m) * 10.0;
 }
 
 - (double)botStartRadius {
-    double m = fmax(10.0, _botStartMass);
+    double m = fmin(10000.0, fmax(10.0, _botStartMass));
     return sqrt(m) * 10.0;
 }
 
