@@ -41,13 +41,26 @@ static std::string ExtractBasename(const std::string &in) {
 }
 
 static double MinDebounceForSound(const std::string &base) {
-    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.150;
-    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.060;
-    if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.065;
-    if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.050;
-    if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.080;
+    if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") return 0.180;
+    if (base == "AGAR.IO_sfx_INGAME_eatCell.mp3") return 0.050;
+    if (base == "AGAR.IO_sfx_INGAME_eatOwnCell.mp3") return 0.055;
+    if (base == "AGAR.IO_sfx_INGAME_split.mp3") return 0.045;
+    if (base == "AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3") return 0.045;
+    if (base == "AGAR.IO_sfx_INGAME_gameOver.mp3") return 0.250;
     if (base == "AGAR.IO_sfx_MENU_click.mp3") return 0.025;
     return 0.020;
+}
+
+static bool AgarIsSoundEffectsEnabledLocked(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // Respect explicit SFX mute preference if stored by UserSettings
+    for (NSString *k in @[@"soundEffectsEnabled", @"sfxEnabled", @"isSoundEnabled", @"soundsEnabled"]) {
+        id v = [ud objectForKey:k];
+        if (v && [v respondsToSelector:@selector(boolValue)] && ![v boolValue]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool EnsureEngineStartedLocked(void) {
@@ -182,6 +195,7 @@ static uint32_t PlayEffectInternal(const std::string &filename, float volume, bo
     if (base.empty()) return 0;
 
     std::lock_guard<std::mutex> lock(sAudioMutex);
+    if (!AgarIsSoundEffectsEnabledLocked()) return 0;
 
     CFTimeInterval now = CACurrentMediaTime();
     if (!loop) {
@@ -200,14 +214,23 @@ static uint32_t PlayEffectInternal(const std::string &filename, float volume, bo
         if (!buf) return 0;
     }
 
-    // For rapid macro eject sound, reuse the existing shoot voice instead of stacking across multiple voices
+    // Cap concurrent shoot voices cleanly to 2 so rapid ejects decay naturally without cutting off harshly
     size_t bestIdx = SIZE_MAX;
     if (base == "AGAR.IO_sfx_INGAME_shoot.mp3") {
+        size_t activeShootCount = 0;
+        size_t oldestShootIdx = SIZE_MAX;
+        uint32_t oldestShootOrder = UINT32_MAX;
         for (size_t i = 0; i < kVoiceCount; i++) {
-            if (!sVoices[i].looping && sVoices[i].baseName == base) {
-                bestIdx = i;
-                break;
+            if (!sVoices[i].looping && sVoices[i].baseName == base && sVoices[i].player.playing) {
+                activeShootCount++;
+                if (sVoices[i].useOrder < oldestShootOrder) {
+                    oldestShootOrder = sVoices[i].useOrder;
+                    oldestShootIdx = i;
+                }
             }
+        }
+        if (activeShootCount >= 2 && oldestShootIdx != SIZE_MAX) {
+            bestIdx = oldestShootIdx;
         }
     }
     uint32_t bestOrder = UINT32_MAX;

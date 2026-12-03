@@ -217,7 +217,7 @@ static void AgarForceExitOfflineArenaToMainMenu(id pauseSelf) {
     SEL onStackSel = NSSelectorFromString(@"isStateOnStack:");
     SEL leaveTopSel = NSSelectorFromString(@"leaveApplicationStateFromTop:");
     if ([sm respondsToSelector:leaveTopSel]) {
-        unsigned int popStates[] = {45, 116, 129, 130};
+        unsigned int popStates[] = {181, 45, 116, 129, 130};
         for (unsigned int s : popStates) {
             BOOL onStack = ![sm respondsToSelector:onStackSel] ||
                            ((BOOL (*)(id, SEL, unsigned int))objc_msgSend)(sm, onStackSel, s);
@@ -455,16 +455,52 @@ static double Agar_menuMainEnter(id self, SEL _cmd, unsigned long long prevState
     return r;
 }
 
+static IMP gOrigOfflineContinueEnter = NULL;
+
+static BOOL Agar_offlineContinueEnter(id self, SEL _cmd, id prevState, BOOL fromStack) {
+    (void)_cmd; (void)prevState; (void)fromStack;
+    if ([AgarParityConfig shared].blockRealServers) {
+        AgarPlaySoundFile("AGAR.IO_sfx_INGAME_gameOver.mp3", 1.0f, 1.0f);
+        SEL cancelSel = NSSelectorFromString(@"cancelGame");
+        if (gOrigOfflineContinueEnter) {
+            // Skip presenting OfflineContinueGame UI; return immediately to Main Menu
+        }
+        (void)cancelSel;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AgarForceExitOfflineArenaToMainMenu(nil);
+        });
+        return NO;
+    }
+    if (gOrigOfflineContinueEnter) {
+        return ((BOOL (*)(id, SEL, id, BOOL))gOrigOfflineContinueEnter)(self, _cmd, prevState, fromStack);
+    }
+    return NO;
+}
+
 static void Agar_goToApplicationState(id self, SEL _cmd, unsigned int stateId) {
-    // Redirect MenuLogin (4) and ad-revive ContinueGame (116) -> MenuMain (1) offline
-    if (stateId == 4 || (stateId == 116 && [AgarParityConfig shared].blockRealServers)) {
+    // Redirect MenuLogin (4), online ContinueGame (116), and OfflineContinueGame (181) -> MenuMain (1) offline
+    if (stateId == 4 || ((stateId == 116 || stateId == 181) && [AgarParityConfig shared].blockRealServers)) {
+        if (stateId == 181) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_gameOver.mp3", 1.0f, 1.0f);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AgarForceExitOfflineArenaToMainMenu(nil);
+            });
+            return;
+        }
         stateId = 1;
     }
     if (gOrigGoToState) ((void (*)(id, SEL, unsigned int))gOrigGoToState)(self, _cmd, stateId);
 }
 
 static void Agar_goToApplicationStateCond(id self, SEL _cmd, unsigned int stateId, id block) {
-    if (stateId == 4 || (stateId == 116 && [AgarParityConfig shared].blockRealServers)) {
+    if (stateId == 4 || ((stateId == 116 || stateId == 181) && [AgarParityConfig shared].blockRealServers)) {
+        if (stateId == 181) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_gameOver.mp3", 1.0f, 1.0f);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AgarForceExitOfflineArenaToMainMenu(nil);
+            });
+            return;
+        }
         stateId = 1;
     }
     if (gOrigGoToStateCond) ((void (*)(id, SEL, unsigned int, id))gOrigGoToStateCond)(self, _cmd, stateId, block);
@@ -524,14 +560,17 @@ static void Agar_offlineOnGameOver(id self, SEL _cmd, const void *gameOverData) 
     if (gOrigOfflineOnGameOver) {
         ((void (*)(id, SEL, const void *))gOrigOfflineOnGameOver)(self, _cmd, gameOverData);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         id sm = GetStateMachine();
-        if (!sm) return;
+        if (!sm) {
+            AgarForceExitOfflineArenaToMainMenu(nil);
+            return;
+        }
         SEL curSel = NSSelectorFromString(@"currentState");
         unsigned int curState = [sm respondsToSelector:curSel]
             ? ((unsigned int (*)(id, SEL))objc_msgSend)(sm, curSel)
             : 0;
-        if (curState != 1) {
+        if (curState != 1 || [AgarParityConfig shared].blockRealServers) {
             AgarForceExitOfflineArenaToMainMenu(nil);
         }
     });
@@ -1109,6 +1148,14 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"canMarkToShowAd"), (IMP)Agar_alwaysNO, NULL);
         AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"maybeMarkToShowAd"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(offlineStateCls, NSSelectorFromString(@"onGameOver:"), (IMP)Agar_offlineOnGameOver, &gOrigOfflineOnGameOver);
+    }
+
+    Class offlineContCls = NSClassFromString(@"OfflineContinueGame");
+    if (offlineContCls) {
+        AgarSwizzleInstance(offlineContCls,
+                            NSSelectorFromString(@"enterWithPreviousState:fromStack:"),
+                            (IMP)Agar_offlineContinueEnter,
+                            &gOrigOfflineContinueEnter);
     }
 
     Class menuShopCls = NSClassFromString(@"MenuShop");

@@ -6,9 +6,11 @@
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <mach-o/dyld.h>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 extern "C" void AgarEnsurePostLoginServices(void);
 extern "C" void AgarKickMenuMainVisibleObj(id mm);
@@ -657,24 +659,34 @@ static float HookedCalculateZoom(id self, SEL _cmd, float totalRadius, int cellA
 
 static void HookedPlaySoundsOnCellAbsorption(id self, SEL _cmd, id victimCell, id victimId, id killerId) {
     if (victimCell && self) {
+        int cellType = 0;
         BOOL victimIsVirus = NO;
         SEL ctSel = NSSelectorFromString(@"cellType");
         SEL ivSel = NSSelectorFromString(@"isVirus");
         if ([victimCell respondsToSelector:ctSel]) {
-            victimIsVirus = (((int (*)(id, SEL))objc_msgSend)(victimCell, ctSel) == 1);
+            cellType = ((int (*)(id, SEL))objc_msgSend)(victimCell, ctSel);
+            victimIsVirus = (cellType == 1 || cellType == 3 || cellType == 4);
         } else if ([victimCell respondsToSelector:ivSel]) {
             victimIsVirus = ((BOOL (*)(id, SEL))objc_msgSend)(victimCell, ivSel);
         }
 
-        if (victimIsVirus && killerId) {
-            Ivar idsIvar = class_getInstanceVariable([self class], "_myCellIds");
-            if (idsIvar) {
-                id myIds = object_getIvar(self, idsIvar);
-                if ([myIds isKindOfClass:[NSArray class]] && [(NSArray *)myIds containsObject:killerId]) {
-                    AgarPlaySoundFile("AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3", 1.0f, 1.0f);
-                    return;
-                }
-            }
+        Ivar idsIvar = class_getInstanceVariable([self class], "_myCellIds");
+        id myIds = idsIvar ? object_getIvar(self, idsIvar) : nil;
+        BOOL hasMyIds = [myIds isKindOfClass:[NSArray class]];
+        BOOL killerMine = (hasMyIds && killerId && [(NSArray *)myIds containsObject:killerId]);
+        BOOL victimMine = (hasMyIds && victimId && [(NSArray *)myIds containsObject:victimId]);
+
+        if (victimIsVirus && (killerMine || victimMine)) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_splitBecauseVirus.mp3", 1.0f, 1.0f);
+            return;
+        }
+        if (victimMine && killerMine) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatOwnCell.mp3", 0.9f, 1.0f);
+            return;
+        }
+        if (killerMine && !victimIsVirus) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_eatCell.mp3", 0.85f, 1.0f);
+            return;
         }
     }
     if (sOrigPlaySoundsOnAbsorption) {
@@ -735,14 +747,6 @@ static void AgarFireMacroEjectOnce(id stateMachine) {
     SEL onShootSel = NSSelectorFromString(@"onShoot");
     BOOL hasArenaOnShoot = (arenaState && [arenaState respondsToSelector:onShootSel]);
 
-    // Trigger shoot SFX via native AVAudioEngine (internally debounced cleanly)
-    static CFTimeInterval sLastMacroSfxTime = 0.0;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (now - sLastMacroSfxTime >= 0.055) {
-        sLastMacroSfxTime = now;
-        AgarPlaySoundFile("AGAR.IO_sfx_INGAME_shoot.mp3", 0.9f, 1.0f);
-    }
-
     if (hasArenaOnShoot) {
         for (NSInteger i = 0; i < pulses; i++) {
             ((void (*)(id, SEL))objc_msgSend)(arenaState, onShootSel);
@@ -753,6 +757,16 @@ static void AgarFireMacroEjectOnce(id stateMachine) {
             ((void (*)(id, SEL))sOrigControlsShootMass)(cw, NSSelectorFromString(@"shootMass"));
         }
     }
+
+    // Play shoot SFX strictly through AgarAudioEngine's 0.180s natural limiter (only when alive with ejectable cells)
+    if (sActiveArenaView) {
+        Ivar idsIvar = class_getInstanceVariable([sActiveArenaView class], "_myCellIds");
+        id myIds = idsIvar ? object_getIvar(sActiveArenaView, idsIvar) : nil;
+        if ([myIds isKindOfClass:[NSArray class]] && [(NSArray *)myIds count] > 0) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_shoot.mp3", 0.85f, 1.0f);
+        }
+    }
+
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
         [client sendEjectTimes:(uint8_t)MIN(pulses, 100)];
@@ -795,14 +809,440 @@ static void HookedControlsShootMass(id self, SEL _cmd) {
 static void HookedControlsSplitPlayer(id self, SEL _cmd) {
     sActiveControlsWidget = self;
     ((void (*)(id, SEL))sOrigControlsSplitPlayer)(self, _cmd);
+    if (sActiveArenaView) {
+        Ivar idsIvar = class_getInstanceVariable([sActiveArenaView class], "_myCellIds");
+        id myIds = idsIvar ? object_getIvar(sActiveArenaView, idsIvar) : nil;
+        if ([myIds isKindOfClass:[NSArray class]] && [(NSArray *)myIds count] > 0) {
+            AgarPlaySoundFile("AGAR.IO_sfx_INGAME_split.mp3", 0.9f, 1.0f);
+        }
+    }
     AgarMacroServerClient *client = AgarMacroServerClient.shared;
     if (client.state == AgarMacroConnStateConnected) {
         [client sendSplit];
     }
 }
 
+struct AgarOfflineSharedPtr {
+    uint8_t *ptr;
+    void *ctrl;
+};
+
+static uint8_t *AgarAcquireOfflineMgr(std::shared_ptr<void> *outHold) {
+    // Acquire std::shared_ptr<OfflineModeManagerPImpl> safely via Application->offlineWrapper (0x10003d4c0)
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    auto getSingleton = (void *(*)(void))(uintptr_t)(0x100004620ULL + slide);
+    auto getOfflineMgr = (void (*)(void *, void *))(uintptr_t)(0x10003d4c0ULL + slide);
+    void *app = getSingleton();
+    if (!app) return nullptr;
+    void *wrapper = *(void **)((uint8_t *)app + 0x48);
+    if (!wrapper) return nullptr;
+    getOfflineMgr(outHold, wrapper);
+    return (uint8_t *)outHold->get();
+}
+
+static uint64_t sLiveWorldEpoch = 0;
+static std::unordered_set<uint32_t> sSpawnFixedOwners;
+static std::unordered_map<uint32_t, CFTimeInterval> sBotLastSplitTime;
+static std::unordered_map<uint32_t, CFTimeInterval> sBotLastShootTime;
+
+static void AgarSyncAndDriveOfflineWorld(void) {
+    if (!AgarParityConfig.shared.blockRealServers) return;
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    auto mtxLock = (void (*)(void *))(uintptr_t)(0x10214ffa0ULL + slide);
+    auto mtxUnlock = (void (*)(void *))(uintptr_t)(0x10214ffacULL + slide);
+    auto clampPos = (void (*)(void *, float *, float))(uintptr_t)(0x10004c888ULL + slide);
+    auto qtUpdate = (void (*)(void *, void *, float *))(uintptr_t)(0x10004c8f0ULL + slide);
+
+    std::shared_ptr<void> hold;
+    uint8_t *mgr = AgarAcquireOfflineMgr(&hold);
+    if (!mgr) return;
+
+    void *mtx = (void *)(mgr + 0x458);
+    mtxLock(mtx);
+    @try {
+        if (sLiveWorldEpoch != sOfflineMatchEpoch) {
+            sLiveWorldEpoch = sOfflineMatchEpoch;
+            sSpawnFixedOwners.clear();
+            sBotLastSplitTime.clear();
+            sBotLastShootTime.clear();
+        }
+
+        AgarParityConfig *cfg = AgarParityConfig.shared;
+        float desiredBotR = (float)fmin(1000.0, fmax(31.6227766, cfg.botStartRadius));
+        double massFactor = *(double *)(mgr + 0x150);
+        if (massFactor <= 0.0) massFactor = 0.01;
+        uint32_t mapSize = *(uint32_t *)(mgr + 0x13c);
+        if (mapSize < 1000) mapSize = 14142;
+        uint32_t playerOwnerId = *(uint32_t *)(mgr + 0x24);
+
+        // 1. Live-sync BotsConfig std::map RB-tree nodes at [mgr + 0x518]
+        uint8_t *botsCfg = *(uint8_t **)(mgr + 0x518);
+        if (botsCfg) {
+            uint8_t *endNode = botsCfg + 0x10;
+            uint8_t *node = *(uint8_t **)(botsCfg + 0x08);
+            int guard = 0;
+            while (node && node != endNode && guard++ < 64) {
+                float r = desiredBotR;
+                if (cfg.randomizeBotStartMass) {
+                    double upperMass = fmax(2500.0, fmin(10000.0, cfg.botStartMass));
+                    uint32_t k = (uint32_t)(uintptr_t)node;
+                    uint32_t h = (uint32_t)((sLiveWorldEpoch * 1315423911ULL) ^ (k * 2654435761U));
+                    double u = (double)(h % 10000) / 10000.0;
+                    r = (float)(sqrt(40.0 + u * (upperMass - 40.0)) * 10.0);
+                }
+                *(float *)(node + 0x2c) = r;
+                uint8_t *right = *(uint8_t **)(node + 0x08);
+                if (right) {
+                    node = right;
+                    uint8_t *l = *(uint8_t **)node;
+                    while (l && guard++ < 128) { node = l; l = *(uint8_t **)node; }
+                } else {
+                    uint8_t *p = *(uint8_t **)(node + 0x10);
+                    while (p && *(uint8_t **)p != node && guard++ < 128) { node = p; p = *(uint8_t **)(p + 0x10); }
+                    node = p;
+                }
+            }
+        }
+
+        // 2. Gather snapshot of cells from std::map at [mgr + 0x370] (sentinel = mgr + 0x378)
+        struct CellRef {
+            uint8_t *cell;
+            AgarOfflineSharedPtr *sp;
+            uint8_t *record;
+            uint32_t owner;
+            int32_t type;
+            float r, x, y;
+        };
+        std::vector<CellRef> allCells;
+        std::vector<CellRef> viruses;
+        std::vector<CellRef> pellets;
+        struct OwnerSummary {
+            uint32_t owner = 0;
+            uint8_t *record = nullptr;
+            float maxR = 0.0f;
+            float cx = 0.0f, cy = 0.0f;
+            float totalArea = 0.0f;
+            int count = 0;
+            std::vector<size_t> cellIndices;
+        };
+        std::unordered_map<uint32_t, OwnerSummary> ownerMap;
+
+        uint8_t *mapSentinel = mgr + 0x378;
+        uint8_t *mapNode = *(uint8_t **)(mgr + 0x370);
+        int nodeGuard = 0;
+        while (mapNode && mapNode != mapSentinel && nodeGuard++ < 256) {
+            uint32_t ownerId = *(uint32_t *)(mapNode + 0x20);
+            uint8_t *rec = mapNode + 0x28;
+            AgarOfflineSharedPtr *vecBegin = *(AgarOfflineSharedPtr **)(rec + 0x00);
+            AgarOfflineSharedPtr *vecEnd = *(AgarOfflineSharedPtr **)(rec + 0x08);
+
+            if (vecBegin && vecEnd > vecBegin && (uintptr_t)(vecEnd - vecBegin) <= 64) {
+                OwnerSummary &os = ownerMap[ownerId];
+                os.owner = ownerId;
+                os.record = rec;
+
+                for (AgarOfflineSharedPtr *sp = vecBegin; sp < vecEnd; ++sp) {
+                    uint8_t *c = sp->ptr;
+                    if (!c) continue;
+                    int32_t ctype = *(int32_t *)(c + 0x00);
+                    float r = *(float *)(c + 0x0c);
+                    float x = *(float *)(c + 0x10);
+                    float y = *(float *)(c + 0x14);
+                    CellRef cr{c, sp, rec, ownerId, ctype, r, x, y};
+                    size_t idx = allCells.size();
+                    allCells.push_back(cr);
+
+                    if (ctype == 1 || ctype == 3 || ctype == 4) {
+                        viruses.push_back(cr);
+                    } else if (ctype == 0 && ownerId != 0) {
+                        os.count++;
+                        float area = r * r;
+                        os.totalArea += area;
+                        os.cx += x * area;
+                        os.cy += y * area;
+                        if (r > os.maxR) os.maxR = r;
+                        os.cellIndices.push_back(idx);
+                    } else {
+                        pellets.push_back(cr);
+                    }
+                }
+                if (os.totalArea > 0.0f) {
+                    os.cx /= os.totalArea;
+                    os.cy /= os.totalArea;
+                }
+            }
+
+            uint8_t *right = *(uint8_t **)(mapNode + 0x08);
+            if (right) {
+                mapNode = right;
+                uint8_t *l = *(uint8_t **)mapNode;
+                while (l && nodeGuard++ < 512) { mapNode = l; l = *(uint8_t **)mapNode; }
+            } else {
+                uint8_t *p = *(uint8_t **)(mapNode + 0x10);
+                while (p && *(uint8_t **)p != mapNode && nodeGuard++ < 512) { mapNode = p; p = *(uint8_t **)(p + 0x10); }
+                mapNode = p;
+            }
+        }
+
+        // 3. Enforce deterministic bot start mass on fresh first-tick bot spawns (when !randomizeBotStartMass)
+        for (auto &kv : ownerMap) {
+            OwnerSummary &os = kv.second;
+            if (os.owner == 0 || os.owner == playerOwnerId) continue;
+            if (sSpawnFixedOwners.find(os.owner) == sSpawnFixedOwners.end()) {
+                sSpawnFixedOwners.insert(os.owner);
+                if (os.count == 1 && !os.cellIndices.empty()) {
+                    uint8_t *c = allCells[os.cellIndices[0]].cell;
+                    float targetR = desiredBotR;
+                    if (cfg.randomizeBotStartMass) {
+                        double upperMass = fmax(2500.0, fmin(10000.0, cfg.botStartMass));
+                        targetR = (float)(sqrt(40.0 + ((double)arc4random_uniform(10000) / 10000.0) * (upperMass - 40.0)) * 10.0);
+                    }
+                    if (fabsf(*(float *)(c + 0x0c) - targetR) > 1.0f) {
+                        *(float *)(c + 0x0c) = targetR;
+                        *(uint32_t *)(c + 0x70) = (uint32_t)(targetR * targetR * massFactor);
+                        *(uint8_t *)(c + 0x40) = 1;
+                        allCells[os.cellIndices[0]].r = targetR;
+                        os.maxR = targetR;
+                    }
+                }
+            }
+        }
+
+        // 4. Two-pass rigid same-owner collision resolution + wall clamp + QuadTree sync (zero overlap/snap!)
+        auto nativeClock = (int64_t (*)(void))(uintptr_t)(0x10214ffe8ULL + slide);
+        int64_t simNow = nativeClock();
+
+        for (int pass = 0; pass < 2; ++pass) {
+            for (auto &kv : ownerMap) {
+                OwnerSummary &os = kv.second;
+                if (os.cellIndices.size() < 2) continue;
+                for (size_t i = 0; i < os.cellIndices.size(); ++i) {
+                    CellRef &a = allCells[os.cellIndices[i]];
+                    for (size_t j = i + 1; j < os.cellIndices.size(); ++j) {
+                        CellRef &b = allCells[os.cellIndices[j]];
+                        int64_t mA = *(int64_t *)(a.cell + 0x78);
+                        int64_t mB = *(int64_t *)(b.cell + 0x78);
+                        if (simNow > mA && simNow > mB) continue; // ready to merge, let native merge handle it
+
+                        float dx = b.x - a.x;
+                        float dy = b.y - a.y;
+                        float d2 = dx * dx + dy * dy;
+                        float minDist = a.r + b.r;
+                        if (d2 >= minDist * minDist) continue;
+
+                        float d = sqrtf(d2);
+                        float nx = 1.0f, ny = 0.0f;
+                        if (d > 0.001f) {
+                            nx = dx / d;
+                            ny = dy / d;
+                        }
+                        float overlap = minDist - d;
+                        if (overlap <= 0.05f) continue;
+
+                        float areaA = a.r * a.r;
+                        float areaB = b.r * b.r;
+                        float invSum = 1.0f / fmaxf(1.0f, areaA + areaB);
+                        float pushA = overlap * (areaB * invSum);
+                        float pushB = overlap * (areaA * invSum);
+
+                        a.x -= nx * pushA;
+                        a.y -= ny * pushA;
+                        b.x += nx * pushB;
+                        b.y += ny * pushB;
+                    }
+                }
+                for (size_t idx : os.cellIndices) {
+                    CellRef &c = allCells[idx];
+                    float newPos[2] = { c.x, c.y };
+                    clampPos(mgr, newPos, c.r);
+                    c.x = newPos[0];
+                    c.y = newPos[1];
+                    qtUpdate(mgr, c.sp, newPos);
+                }
+            }
+        }
+
+        // 5. Pro-tier Bot AI (threat evade, split-kill, virus-dodge, virus-pop predators, party assist)
+        CFTimeInterval wallNow = CACurrentMediaTime();
+        auto playerIt = ownerMap.find(playerOwnerId);
+        const OwnerSummary *playerOwner = (playerIt != ownerMap.end()) ? &playerIt->second : nullptr;
+
+        for (auto &kv : ownerMap) {
+            OwnerSummary &bot = kv.second;
+            if (bot.owner == 0 || bot.owner == playerOwnerId || bot.count == 0) continue;
+
+            BOOL isPartyMate = (cfg.offlinePartyActive && sPartyOwnerToSlot.find(bot.owner) != sPartyOwnerToSlot.end());
+            float fx = 0.0f, fy = 0.0f;
+            float bestTargetDist = 1e9f;
+            float bestTargetX = bot.cx, bestTargetY = bot.cy;
+            float bestTargetR = 0.0f;
+            BOOL wantSplit = NO;
+            BOOL wantShoot = NO;
+            float shootDirX = 0.0f, shootDirY = 0.0f;
+            float splitDirX = 0.0f, splitDirY = 0.0f;
+            float maxThreatScore = 0.0f;
+
+            // Threat evasion & prey hunting
+            for (const CellRef &other : allCells) {
+                if (other.owner == bot.owner || other.type != 0 || other.owner == 0) continue;
+                BOOL otherIsPartyMate = (other.owner == playerOwnerId) ||
+                    (cfg.offlinePartyActive && sPartyOwnerToSlot.find(other.owner) != sPartyOwnerToSlot.end());
+                if (isPartyMate && otherIsPartyMate) continue; // Party teammates cooperate instead of cannibalizing
+
+                float dx = other.x - bot.cx;
+                float dy = other.y - bot.cy;
+                float dist = sqrtf(dx * dx + dy * dy);
+                if (dist < 1.0f || dist > 2600.0f) continue;
+
+                // Danger from larger predators (including split-kill range!)
+                if (other.r > bot.maxR * 1.12f) {
+                    float dangerRange = (other.r > bot.maxR * 2.15f) ? (other.r * 4.4f + 220.0f) : (other.r * 2.2f + 160.0f);
+                    if (dist < dangerRange) {
+                        float w = (dangerRange - dist) / dangerRange;
+                        float rep = w * w * 4.5f;
+                        fx -= (dx / dist) * rep;
+                        fy -= (dy / dist) * rep;
+                        if (rep > maxThreatScore) maxThreatScore = rep;
+                    }
+                    // Opportunistic virus shot at nearby big predator
+                    if (bot.totalArea > 320.0f * 100.0f && (wallNow - sBotLastShootTime[bot.owner]) > 0.22) {
+                        for (const CellRef &v : viruses) {
+                            float vdx = v.x - bot.cx;
+                            float vdy = v.y - bot.cy;
+                            float vdist = sqrtf(vdx * vdx + vdy * vdy);
+                            float vedx = other.x - v.x;
+                            float vedy = other.y - v.y;
+                            float vedist = sqrtf(vedx * vedx + vedy * vedy);
+                            if (vdist < 420.0f && vedist < 340.0f && (vdx * vedx + vdy * vedy) > 0.0f) {
+                                wantShoot = YES;
+                                shootDirX = vdx / fmaxf(1.0f, vdist);
+                                shootDirY = vdy / fmaxf(1.0f, vdist);
+                            }
+                        }
+                    }
+                } else if (other.r < bot.maxR * 0.78f && dist < 1800.0f) {
+                    // Chase edible prey (prioritize largest safe cell)
+                    float score = (other.r * other.r) / fmaxf(60.0f, dist);
+                    if (score > (bestTargetR * bestTargetR) / fmaxf(60.0f, bestTargetDist)) {
+                        bestTargetDist = dist;
+                        bestTargetX = other.x;
+                        bestTargetY = other.y;
+                        bestTargetR = other.r;
+                    }
+                    // Pro split-kill: sweet spot 2.2x..4.6x radius, within dash reach, safe from bigger predators
+                    if (bot.count <= 6 &&
+                        bot.maxR >= 56.0f &&
+                        other.r > bot.maxR * 0.16f &&
+                        other.r < bot.maxR * 0.45f &&
+                        dist < bot.maxR * 4.1f + 110.0f &&
+                        maxThreatScore < 1.2f &&
+                        (wallNow - sBotLastSplitTime[bot.owner]) > 1.15) {
+                        wantSplit = YES;
+                        splitDirX = dx / dist;
+                        splitDirY = dy / dist;
+                    }
+                }
+            }
+
+            // Virus avoidance when large and < 16 cells
+            if (bot.count < 16) {
+                for (const CellRef &v : viruses) {
+                    if (bot.maxR > v.r * 1.10f) {
+                        float dx = v.x - bot.cx;
+                        float dy = v.y - bot.cy;
+                        float dist = sqrtf(dx * dx + dy * dy);
+                        float safeR = bot.maxR + v.r + 120.0f;
+                        if (dist > 0.5f && dist < safeR) {
+                            float rep = ((safeR - dist) / safeR) * 3.8f;
+                            fx -= (dx / dist) * rep;
+                            fy -= (dy / dist) * rep;
+                        }
+                    }
+                }
+            }
+
+            // Wall / corner repulsion so bots don't pin themselves against map edges
+            float margin = bot.maxR + 360.0f;
+            if (bot.cx < margin) fx += ((margin - bot.cx) / margin) * 2.5f;
+            if (bot.cx > (float)mapSize - margin) fx -= ((bot.cx - ((float)mapSize - margin)) / margin) * 2.5f;
+            if (bot.cy < margin) fy += ((margin - bot.cy) / margin) * 2.5f;
+            if (bot.cy > (float)mapSize - margin) fy -= ((bot.cy - ((float)mapSize - margin)) / margin) * 2.5f;
+
+            // Party bot teammate feeding & proximity escort
+            if (isPartyMate && playerOwner && playerOwner->count > 0 && !wantSplit && maxThreatScore < 1.5f) {
+                float pdx = playerOwner->cx - bot.cx;
+                float pdy = playerOwner->cy - bot.cy;
+                float pdist = sqrtf(pdx * pdx + pdy * pdy);
+                if (pdist > 280.0f && pdist < 2200.0f && bestTargetR == 0.0f) {
+                    fx += (pdx / pdist) * 1.1f;
+                    fy += (pdy / pdist) * 1.1f;
+                } else if (pdist > 20.0f && pdist < 520.0f &&
+                           bot.totalArea > playerOwner->totalArea * 1.6f &&
+                           bot.maxR > 62.0f &&
+                           (wallNow - sBotLastShootTime[bot.owner]) > 0.25) {
+                    wantShoot = YES;
+                    shootDirX = pdx / pdist;
+                    shootDirY = pdy / pdist;
+                }
+            }
+
+            // Add pursuit drive if threat isn't overwhelming
+            if (bestTargetR > 0.0f && maxThreatScore < 1.8f) {
+                float pdx = bestTargetX - bot.cx;
+                float pdy = bestTargetY - bot.cy;
+                float pdist = sqrtf(pdx * pdx + pdy * pdy);
+                if (pdist > 1.0f) {
+                    fx += (pdx / pdist) * 2.0f;
+                    fy += (pdy / pdist) * 2.0f;
+                }
+            } else if (maxThreatScore < 0.4f && !pellets.empty()) {
+                // Forage nearest pellet cluster
+                float bestPD = 1e9f, px = bot.cx, py = bot.cy;
+                for (size_t pi = 0; pi < pellets.size(); pi += (pellets.size() > 160 ? 3 : 1)) {
+                    float dx = pellets[pi].x - bot.cx;
+                    float dy = pellets[pi].y - bot.cy;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < bestPD) { bestPD = d2; px = pellets[pi].x; py = pellets[pi].y; }
+                }
+                float pdist = sqrtf(bestPD);
+                if (pdist > 1.0f) {
+                    fx += (px - bot.cx) / pdist;
+                    fy += (py - bot.cy) / pdist;
+                }
+            }
+
+            if (wantSplit) {
+                fx = splitDirX;
+                fy = splitDirY;
+                *(uint8_t *)(bot.record + 0x51) = 1;
+                sBotLastSplitTime[bot.owner] = wallNow;
+            } else if (wantShoot) {
+                fx = shootDirX;
+                fy = shootDirY;
+                *(uint8_t *)(bot.record + 0x52) = 1;
+                sBotLastShootTime[bot.owner] = wallNow;
+            }
+
+            float mag = sqrtf(fx * fx + fy * fy);
+            if (mag > 0.05f) {
+                float ux = fx / mag;
+                float uy = fy / mag;
+                for (size_t idx : bot.cellIndices) {
+                    uint8_t *c = allCells[idx].cell;
+                    *(float *)(c + 0x24) = ux;
+                    *(float *)(c + 0x28) = uy;
+                    *(float *)(c + 0x18) = 1.0f;
+                }
+            }
+        }
+    } @catch (...) {
+    }
+    mtxUnlock(mtx);
+}
+
 static void HookedOfflineArenaSetupView(id self, SEL _cmd) {
     sOfflineMatchEpoch++;
+    AgarApplyLiveCppConfig();
     if (sOrigOfflineArenaSetupView) {
         ((void (*)(id, SEL))sOrigOfflineArenaSetupView)(self, _cmd);
     }
@@ -810,6 +1250,7 @@ static void HookedOfflineArenaSetupView(id self, SEL _cmd) {
 
 static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
     ((void (*)(id, SEL, float))sOrigOfflineArenaUpdate)(self, _cmd, dt);
+    AgarSyncAndDriveOfflineWorld();
 }
 
 static NSString *AgarCustomBotNameForOwner(uint32_t ownerId, NSString *origName) {
@@ -817,13 +1258,21 @@ static NSString *AgarCustomBotNameForOwner(uint32_t ownerId, NSString *origName)
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         names = @[
-            @"Doge", @"Sanik", @"Wun Wun", @"Sir", @"Poker Face", @"Moustache", @"Ayy Lmao",
-            @"Moon", @"Earth", @"Mars", @"NASA", @"USA", @"China", @"Russia", @"Turkey",
-            @"Poland", @"Germany", @"France", @"Italy", @"Spain", @"Japan", @"Brazil",
-            @"Mexico", @"Canada", @"Texas", @"Scotland", @"Ukraine", @"Greece", @"Sealand",
-            @"Steam", @"Reddit", @"Facebook", @"Google", @"Wikipedia", @"Piccolo", @"Goku",
-            @"Vegeta", @"Spy", @"Obama", @"Feed Me", @"Don't Eat", @"Pro", @"Jumbo",
-            @"TyT", @"W = Team", @"Split Me", @"Tiny", @"King", @"Noob"
+            // Realistic casual/pro player handles + special Unicode styling
+            @"꧁༒DarkSoul༒꧂", @"ƒlαmє ツ", @"乡Ghost乡", @"๖ۣۜVortex", @"⚡𝓝𝓮𝓸𝓷⚡",
+            @"𝕶𝖎𝖓𝖌𝖉𝖔𝖒", @"☆ƤƦƠ•ϻαx☆", @"ᴀʟᴘʜᴀ ツ", @"★彡[Sniper]彡★", @"MιѕтєяX",
+            @"🜲 𝐓𝐢𝐭𝐚𝐧 🜲", @"Sʜᴀᴅᴏᴡツ", @"『VN』Khoa", @"Kɪɴɢ • Oɢ", @"๖ۣۜAres★",
+            @"Rᴇᴀᴘᴇʀ 乡", @"Łøяđ ツ", @"꧁Phantom꧂", @"ƒяσѕт★", @"Nɪɢʜᴛᴍᴀʀᴇ",
+            @"jumb0_", @"lucas.99", @"santi_gg", @"kaizo", @"noah x", @"elenaaa",
+            @"solo_only", @"w = spin", @"team ??", @"split me pls", @"dont_eat_me",
+            @"eat = noob", @"pop u", @"tricksplit!", @"40ms_ping", @"fastsplit",
+            @"kratos", @"ez clap", @"bro chill", @"tiny cell", @"im blind",
+            @"lagging lol", @"wunwun_fan", @"sirius", @"sir_agar", @"diego77",
+            @"xX_Viper_Xx", @"milo", @"yuki ツ", @"sora", @"kenji_jp", @"mateo",
+            @"sofia<3", @"omar", @"aziz", @"karim", @"hana", @"leo_br",
+            @"br_mito", @"pedro.io", @"zack", @"tomas", @"nico", @"ivan_ru",
+            @"SΛVΛGΞ", @"ØMEGAツ", @"ZΞUS", @"₦ØV₳", @"ǤĦØŞŦ", @"₣ɄⱤɎ",
+            @"V€NØM", @"BL∆ZE", @"H¥DRA", @"CЯAZYツ", @"ƤƦƟ ƤLΛYΞƦ", @"ɪᴄʏ ツ"
         ];
     });
     uint32_t h = (ownerId != 0) ? (ownerId * 2654435761U) : (uint32_t)[origName hash];
@@ -1058,6 +1507,14 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
         SEL tempSel = NSSelectorFromString(@"setHasTemporarySkin:");
         if ([self respondsToSelector:tempSel]) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(self, tempSel, NO);
+        }
+        Ivar mystIvar = class_getInstanceVariable([self class], "_hasMysterySkin");
+        if (mystIvar) {
+            *((uint8_t *)((uint8_t *)(__bridge void *)self + ivar_getOffset(mystIvar))) = 0;
+        }
+        Ivar spineIvar = class_getInstanceVariable([self class], "_spineNode");
+        if (spineIvar) {
+            *((void **)((uint8_t *)(__bridge void *)self + ivar_getOffset(spineIvar))) = NULL;
         }
         SEL setTexSel = NSSelectorFromString(@"setSkinTexture:");
         if ([self respondsToSelector:setTexSel]) {

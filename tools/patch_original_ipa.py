@@ -306,6 +306,47 @@ def patch_offline_binary_guards(binary_path: Path) -> None:
         "OfflineModeArenaState::onPauseButtonPress (0x2e62b0) nop OfflineModeManager::pause",
     )
 
+    # Sync QuadTree & clamp arena bounds whenever collideStep applies delta_a8 (+0xa8)
+    expected_orig_qt = bytes.fromhex(
+        "e85240a9f40200b4892200912a7d5fc84a0500912a7d0bc8abffff35000940fd"
+        "015540fd00d4210e000900fd8822009109fd5fc82a0500d10afd0bc8abffff35"
+        "890100b5880240f9080940f9e00314aa00013fd6e00314aafc0f849405000014"
+        "000940fd015540fd00d4210e000900fd"
+    )
+    def _enc_bl(from_va: int, to_va: int) -> int:
+        return 0x94000000 | (((to_va - from_va) >> 2) & 0x03FFFFFF)
+    def _enc_cbz_x(reg: int, from_va: int, to_va: int) -> int:
+        return 0xB4000000 | ((((to_va - from_va) >> 2) & 0x7FFFF) << 5) | reg
+    qt_insns = [
+        0xF94002E8,                                # ldr x8, [x23]
+        0xF9405509,                                # ldr x9, [x8, #0xa8]
+        _enc_cbz_x(9, 0x10004BF00, 0x10004BF68),   # cbz x9, 0x10004bf68
+        0xFD400900,                                # ldr d0, [x8, #0x10]
+        0xFD405501,                                # ldr d1, [x8, #0xa8]
+        0x0E21D400,                                # fadd v0.2s, v0.2s, v1.2s
+        0xD10043FF,                                # sub sp, sp, #0x10
+        0xFD0003E0,                                # str d0, [sp]
+        0xBD400D00,                                # ldr s0, [x8, #0xc]
+        0xAA1303E0,                                # mov x0, x19
+        0x910003E1,                                # mov x1, sp
+        _enc_bl(0x10004BF24, 0x10004C888),         # bl clampPos
+        0xAA1303E0,                                # mov x0, x19
+        0xAA1703E1,                                # mov x1, x23
+        0x910003E2,                                # mov x2, sp
+        _enc_bl(0x10004BF34, 0x10004C8F0),         # bl quadTreeUpdate
+        0x910043FF,                                # add sp, sp, #0x10
+        _encode_b_u32(0x10004BF3C, 0x10004BF68),   # b 0x10004bf68
+    ]
+    while len(qt_insns) < 28:
+        qt_insns.append(0xD503201F)
+    _patch_bytes(
+        data,
+        0x4BEF8,
+        expected_orig_qt,
+        b"".join(struct.pack("<I", w) for w in qt_insns),
+        "collideStep (0x4bef8) clamp + quadTreeUpdate after delta_a8",
+    )
+
     binary_path.write_bytes(data)
 
 
@@ -401,6 +442,15 @@ def patch_offline_configs(app_dir: Path) -> None:
             adv = entry.get("advantage")
             if isinstance(adv, dict) and "_value" in adv:
                 adv["_value"] = 1
+            init_r = entry.get("initialRadius")
+            if isinstance(init_r, dict) and "_value" in init_r:
+                iv = init_r["_value"]
+                if isinstance(iv, dict):
+                    for sk in ("A", "B", "Control", "default"):
+                        if sk in iv:
+                            iv[sk] = 63.2455532
+                else:
+                    init_r["_value"] = 63.2455532
             bt = str(entry.get("botType", {}).get("_value", ""))
             dw = entry.get("distWeight")
             ra = entry.get("respawnAs")
@@ -591,6 +641,51 @@ def _compute_skin_border_rgb(img_path: Path) -> int:
     return 0x4C9AFF
 
 
+def _apply_circular_aa_mask(img: "Image.Image", size: int = 256) -> "Image.Image":
+    from PIL import Image, ImageDraw, ImageChops
+    rgba = img.convert("RGBA")
+    if rgba.size != (size, size):
+        rgba = rgba.resize((size, size), Image.Resampling.LANCZOS)
+    hi = size * 4
+    mask_hi = Image.new("L", (hi, hi), 0)
+    ImageDraw.Draw(mask_hi).ellipse((0, 0, hi - 1, hi - 1), fill=255)
+    circle_mask = mask_hi.resize((size, size), Image.Resampling.LANCZOS)
+    r, g, b, a = rgba.split()
+    a = ImageChops.darker(a, circle_mask)
+    return Image.merge("RGBA", (r, g, b, a))
+
+
+def _normalize_circular_skin_png(path: Path) -> None:
+    from PIL import Image
+    try:
+        im = Image.open(path).convert("RGBA")
+        w, h = im.size
+        if w < 16 or h < 16:
+            return
+        corners = [
+            im.getpixel((0, 0))[3],
+            im.getpixel((w - 1, 0))[3],
+            im.getpixel((0, h - 1))[3],
+            im.getpixel((w - 1, h - 1))[3],
+        ]
+        if max(corners) <= 20:
+            bb = im.getbbox()
+            if bb:
+                x0, y0, x1, y1 = bb
+                inset = min(x0, y0, w - x1, h - y1)
+                if inset >= max(4, w // 32):
+                    cw, ch = x1 - x0, y1 - y0
+                    side = max(cw, ch)
+                    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+                    crop = im.crop((x0, y0, x1, y1))
+                    sq.paste(crop, ((side - cw) // 2, (side - ch) // 2), crop)
+                    im = sq
+        out_img = _apply_circular_aa_mask(im, 256)
+        out_img.save(path, "PNG")
+    except Exception:
+        pass
+
+
 def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path) -> bool:
     try:
         from PIL import Image, ImageDraw
@@ -639,20 +734,17 @@ def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path) -> b
                 w, h = sheet_rgba.size
                 side = min(w, h)
                 crop = sheet_rgba.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
-            canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-            bg = ImageDraw.Draw(canvas)
-            bg.ellipse((4, 4, 251, 251), fill=(26, 30, 44, 255))
-            pad = 16
-            fit_box = 256 - pad * 2
-            scale = min(fit_box / max(1, crop.width), fit_box / max(1, crop.height))
-            nw = max(1, int(crop.width * scale))
-            nh = max(1, int(crop.height * scale))
+            bb = crop.getbbox()
+            if bb:
+                crop = crop.crop(bb)
+            side = max(crop.width, crop.height, 1)
+            canvas = Image.new("RGBA", (256, 256), (26, 30, 44, 255))
+            scale = 256.0 / float(side)
+            nw = max(1, int(round(crop.width * scale)))
+            nh = max(1, int(round(crop.height * scale)))
             resized = crop.resize((nw, nh), Image.Resampling.LANCZOS)
             canvas.paste(resized, ((256 - nw) // 2, (256 - nh) // 2), resized)
-            mask = Image.new("L", (256, 256), 0)
-            ImageDraw.Draw(mask).ellipse((2, 2, 253, 253), fill=255)
-            out_img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-            out_img.paste(canvas, (0, 0), mask)
+            out_img = _apply_circular_aa_mask(canvas, 256)
             out_img.save(out_path, "PNG")
             return True
     except Exception:
@@ -884,13 +976,20 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
             cache_src = official_cache_dir / img
             if cache_src.is_file():
                 shutil.copy2(cache_src, dst)
+                _normalize_circular_skin_png(dst)
                 copied_cache += 1
                 if pid:
                     bundled_map[pid] = img
                     color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
             elif gid is not None and int(gid) in orig_zip_map:
                 dst.write_bytes(orig_zip_map[int(gid)])
+                _normalize_circular_skin_png(dst)
                 copied_zip += 1
+                if pid:
+                    bundled_map[pid] = img
+                    color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
+            elif dst.is_file():
+                _normalize_circular_skin_png(dst)
                 if pid:
                     bundled_map[pid] = img
                     color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(dst)
@@ -931,7 +1030,16 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
             cache_src = official_cache_dir / img
             if cache_src.is_file():
                 shutil.copy2(cache_src, dst)
+                _normalize_circular_skin_png(dst)
                 copied_cache += 1
+                if sid:
+                    bundled_map[sid] = img
+                    bundled_map[f"skin_{sid}"] = img
+                    rgb = _compute_skin_border_rgb(dst)
+                    color_map[sid] = rgb
+                    color_map[f"skin_{sid}"] = rgb
+            elif dst.is_file():
+                _normalize_circular_skin_png(dst)
                 if sid:
                     bundled_map[sid] = img
                     bundled_map[f"skin_{sid}"] = img
