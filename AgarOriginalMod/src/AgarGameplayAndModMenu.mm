@@ -41,6 +41,12 @@ static IMP sOrigSoftBodySetupColor = NULL;
 static IMP sOrigMaybeSetupSeasonToken = NULL;
 static IMP sOrigMaybeSetupAdventureToken = NULL;
 static IMP sOrigSetupArenaTokenWithSkinId = NULL;
+static IMP sOrigMaybeAddSeasonMultiplier = NULL;
+static IMP sOrigMaybeAddAdvMultiplier = NULL;
+static IMP sOrigMaybeSetupPowerUpSkin = NULL;
+static IMP sOrigCollectibleGetMultiplier = NULL;
+static IMP sOrigCollectibleUpdateSeason = NULL;
+static IMP sOrigCollectibleUpdateAdventure = NULL;
 static IMP sOrigSetOfflineModeSettings = NULL;
 static IMP sOrigMCScrollSetFriction = NULL;
 static IMP sOrigMCScrollTouchEnded = NULL;
@@ -1532,15 +1538,72 @@ static void AgarSyncAndDriveOfflineWorld(void) {
         }
         mtxUnlock(mtx);
 
-        // Spawn tokens outside mgr+0x458 lock on a gentle throttle
+        // Schedule token spawns onto OfflineModeManager's own simulation queue (mgr+0x520 via sub_1000552f0)
+        // so spawnTokenFn executes exclusively on the simulation thread with zero cross-thread vector/QuadTree race.
         static CFTimeInterval sLastTokenSpawnTime = 0.0;
-        if (pendingTokenBudget > 0 && (wallNow - sLastTokenSpawnTime) > 0.35) {
+        if (pendingTokenBudget > 0 && (wallNow - sLastTokenSpawnTime) > 1.0) {
             sLastTokenSpawnTime = wallNow;
-            auto spawnTokenFn = (std::shared_ptr<void> (*)(void *, int32_t))(uintptr_t)(0x10004a8b0ULL + slide);
-            for (int ti = 0; ti < pendingTokenBudget; ++ti) {
-                int32_t tokType = ((liveArenaTokens + ti) % 2 == 0) ? 7 : 5;
-                std::shared_ptr<void> spawned = spawnTokenFn(mgr, tokType);
-                (void)spawned;
+            struct AgarOfflineFn {
+                const void *const *vptr;
+                void *mgrPtr;
+                int32_t tokType;
+                int32_t count;
+                AgarOfflineFn *selfPtr;
+            };
+            static_assert(sizeof(AgarOfflineFn) == 32, "std::function ABI size");
+            static auto fnClone = +[](const AgarOfflineFn *src) -> AgarOfflineFn * {
+                AgarOfflineFn *c = (AgarOfflineFn *)malloc(sizeof(AgarOfflineFn));
+                if (c && src) memcpy(c, src, sizeof(AgarOfflineFn));
+                return c;
+            };
+            static auto fnCloneInto = +[](const AgarOfflineFn *src, AgarOfflineFn *dst) -> void {
+                if (dst && src) {
+                    memcpy(dst, src, sizeof(AgarOfflineFn));
+                    dst->selfPtr = dst;
+                }
+            };
+            static auto fnDestroy = +[](AgarOfflineFn *) -> void {};
+            static auto fnDestroyDealloc = +[](AgarOfflineFn *selfFn) -> void {
+                if (selfFn) free(selfFn);
+            };
+            static auto fnInvoke = +[](AgarOfflineFn *selfFn) -> void {
+                if (!selfFn || !selfFn->mgrPtr || !AgarParityConfig.shared.blockRealServers) return;
+                uintptr_t simSlide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+                uint32_t liveCount = *(uint32_t *)(uintptr_t)(0x1033b24e8ULL + simSlide);
+                if (liveCount >= 24) return;
+                auto spawnTokenFn = (std::shared_ptr<void> (*)(void *, int32_t))(uintptr_t)(0x10004a8b0ULL + simSlide);
+                int n = selfFn->count;
+                for (int ti = 0; ti < n && (liveCount + (uint32_t)ti) < 24; ++ti) {
+                    int32_t tok = ((selfFn->tokType + ti) % 2 == 0) ? 7 : 5;
+                    std::shared_ptr<void> spawned = spawnTokenFn(selfFn->mgrPtr, tok);
+                    (void)spawned;
+                }
+            };
+            static const void *const kFnVtable[7] = {
+                NULL,
+                NULL,
+                (const void *)fnClone,
+                (const void *)fnCloneInto,
+                (const void *)fnDestroy,
+                (const void *)fnDestroyDealloc,
+                (const void *)fnInvoke,
+            };
+            AgarOfflineFn *heapFn = (AgarOfflineFn *)calloc(1, sizeof(AgarOfflineFn));
+            if (heapFn) {
+                heapFn->vptr = kFnVtable;
+                heapFn->mgrPtr = mgr;
+                heapFn->tokType = liveArenaTokens;
+                heapFn->count = pendingTokenBudget;
+                heapFn->selfPtr = NULL;
+                AgarOfflineFn wrapper = {};
+                wrapper.vptr = kFnVtable;
+                wrapper.mgrPtr = mgr;
+                wrapper.tokType = liveArenaTokens;
+                wrapper.count = pendingTokenBudget;
+                wrapper.selfPtr = heapFn;
+                auto scheduleSimFn = (void (*)(void *, uint32_t, const void *))(uintptr_t)(0x1000552f0ULL + slide);
+                scheduleSimFn(mgr, 0, &wrapper);
+                free(heapFn);
             }
         }
         return;
@@ -2220,6 +2283,71 @@ static void HookedSetupArenaTokenWithSkinId(id self, SEL _cmd, const std::string
     }
 }
 
+static void HookedMaybeAddSeasonMultiplier(id self, SEL _cmd) {
+    if (AgarParityConfig.shared.blockRealServers) return;
+    if (sOrigMaybeAddSeasonMultiplier) ((void (*)(id, SEL))sOrigMaybeAddSeasonMultiplier)(self, _cmd);
+}
+
+static void HookedMaybeAddAdvMultiplier(id self, SEL _cmd) {
+    if (AgarParityConfig.shared.blockRealServers) return;
+    if (sOrigMaybeAddAdvMultiplier) ((void (*)(id, SEL))sOrigMaybeAddAdvMultiplier)(self, _cmd);
+}
+
+static void HookedMaybeSetupPowerUpSkin(id self, SEL _cmd) {
+    if (AgarParityConfig.shared.blockRealServers) {
+        Ivar skIv = class_getInstanceVariable([self class], "_skin");
+        if (skIv) {
+            void *skPtr = *((void **)((uint8_t *)(__bridge void *)self + ivar_getOffset(skIv)));
+            if (!AgarIsSafePtr(skPtr)) return;
+        }
+    }
+    if (sOrigMaybeSetupPowerUpSkin) ((void (*)(id, SEL))sOrigMaybeSetupPowerUpSkin)(self, _cmd);
+}
+
+static int HookedCollectibleGetMultiplier(id self, SEL _cmd, const std::string *tokenId) {
+    if (AgarParityConfig.shared.blockRealServers) return 1;
+    if (sOrigCollectibleGetMultiplier) {
+        return ((int (*)(id, SEL, const std::string *))sOrigCollectibleGetMultiplier)(self, _cmd, tokenId);
+    }
+    return 1;
+}
+
+static void HookedCollectibleUpdateSeasonToken(id self, SEL _cmd, uintptr_t argVal) {
+    if (AgarParityConfig.shared.blockRealServers) {
+        static uint32_t sOfflineSeasonCount = 0;
+        uint32_t displayCount = (argVal > 0 && argVal < 100000) ? (uint32_t)argVal : (++sOfflineSeasonCount);
+        Ivar labelIv = class_getInstanceVariable([self class], "_countLabel");
+        if (!labelIv) labelIv = class_getInstanceVariable([self class], "_collectibleCount");
+        id lbl = labelIv ? object_getIvar(self, labelIv) : nil;
+        if (lbl && [lbl respondsToSelector:NSSelectorFromString(@"setString:")]) {
+            ((void (*)(id, SEL, NSString *))objc_msgSend)(lbl, NSSelectorFromString(@"setString:"),
+                [NSString stringWithFormat:@"%u", displayCount]);
+        }
+        return;
+    }
+    if (sOrigCollectibleUpdateSeason) {
+        ((void (*)(id, SEL, uintptr_t))sOrigCollectibleUpdateSeason)(self, _cmd, argVal);
+    }
+}
+
+static void HookedCollectibleUpdateAdventureToken(id self, SEL _cmd, uintptr_t argVal) {
+    if (AgarParityConfig.shared.blockRealServers) {
+        static uint32_t sOfflineAdvCount = 0;
+        uint32_t displayCount = (argVal > 0 && argVal < 100000) ? (uint32_t)argVal : (++sOfflineAdvCount);
+        Ivar labelIv = class_getInstanceVariable([self class], "_countLabel");
+        if (!labelIv) labelIv = class_getInstanceVariable([self class], "_collectibleCount");
+        id lbl = labelIv ? object_getIvar(self, labelIv) : nil;
+        if (lbl && [lbl respondsToSelector:NSSelectorFromString(@"setString:")]) {
+            ((void (*)(id, SEL, NSString *))objc_msgSend)(lbl, NSSelectorFromString(@"setString:"),
+                [NSString stringWithFormat:@"%u", displayCount]);
+        }
+        return;
+    }
+    if (sOrigCollectibleUpdateAdventure) {
+        ((void (*)(id, SEL, uintptr_t))sOrigCollectibleUpdateAdventure)(self, _cmd, argVal);
+    }
+}
+
 static void HookedSoftBodySetupColor(id self, SEL _cmd) {
     if (sOrigSoftBodySetupColor) {
         ((void (*)(id, SEL))sOrigSoftBodySetupColor)(self, _cmd);
@@ -2569,7 +2697,7 @@ static void HookedLeaderboardSetPlayerShort(id self, SEL _cmd, NSUInteger idx, i
         ((void (*)(id, SEL, NSUInteger, int, NSString *, NSString *, BOOL, BOOL))sOrigLbSetPlayerFull)(
             self,
             NSSelectorFromString(@"setPlayerAtIndex:position:name:avatarUrl:showOutline:isUser:"),
-            idx, pos, name, @"", YES, isUser);
+            idx, pos, name, nil, YES, isUser);
         return;
     }
     if (sOrigLbSetPlayerShort) {
@@ -3996,6 +4124,34 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             NSSelectorFromString(@"setupArenaTokenWithSkinId:"),
                             (IMP)HookedSetupArenaTokenWithSkinId,
                             &sOrigSetupArenaTokenWithSkinId);
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"maybeAddTokenPeriodMultiplierToSeasonToken"),
+                            (IMP)HookedMaybeAddSeasonMultiplier,
+                            &sOrigMaybeAddSeasonMultiplier);
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"maybeAddTokenPeriodMultiplierToAdventureToken"),
+                            (IMP)HookedMaybeAddAdvMultiplier,
+                            &sOrigMaybeAddAdvMultiplier);
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"maybeSetupPowerUpSkin"),
+                            (IMP)HookedMaybeSetupPowerUpSkin,
+                            &sOrigMaybeSetupPowerUpSkin);
+    }
+
+    Class collectibleCls = NSClassFromString(@"CollectibleCounterWidget");
+    if (collectibleCls) {
+        AgarSwizzleInstance(collectibleCls,
+                            NSSelectorFromString(@"getTokenMultiplier:"),
+                            (IMP)HookedCollectibleGetMultiplier,
+                            &sOrigCollectibleGetMultiplier);
+        AgarSwizzleInstance(collectibleCls,
+                            NSSelectorFromString(@"updateSeasonToken:"),
+                            (IMP)HookedCollectibleUpdateSeasonToken,
+                            &sOrigCollectibleUpdateSeason);
+        AgarSwizzleInstance(collectibleCls,
+                            NSSelectorFromString(@"updateAdventureToken:"),
+                            (IMP)HookedCollectibleUpdateAdventureToken,
+                            &sOrigCollectibleUpdateAdventure);
     }
 
     // 2. Camera Zoom & Axis Forwarding
