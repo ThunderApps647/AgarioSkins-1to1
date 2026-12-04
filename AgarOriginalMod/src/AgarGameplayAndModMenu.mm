@@ -38,6 +38,9 @@ static IMP sOrigOfflineArenaSetupView = NULL;
 static IMP sOrigSoftBodyCellInit = NULL;
 static IMP sOrigSoftBodySetupSkin = NULL;
 static IMP sOrigSoftBodySetupColor = NULL;
+static IMP sOrigMaybeSetupSeasonToken = NULL;
+static IMP sOrigMaybeSetupAdventureToken = NULL;
+static IMP sOrigSetupArenaTokenWithSkinId = NULL;
 static IMP sOrigSetOfflineModeSettings = NULL;
 static IMP sOrigMCScrollSetFriction = NULL;
 static IMP sOrigMCScrollTouchEnded = NULL;
@@ -1242,20 +1245,12 @@ static void AgarSyncAndDriveOfflineWorld(void) {
         auto playerIt = ownerMap.find(playerOwnerId);
         const OwnerSummary *playerOwner = (playerIt != ownerMap.end()) ? &playerIt->second : nullptr;
 
-        // Maintain Adventure (cellType=7) & Season (cellType=5) tokens in offline arena
         int liveArenaTokens = 0;
         for (const CellRef &cr : allCells) {
             if (cr.type == 5 || cr.type == 7) liveArenaTokens++;
         }
-        if (!allCells.empty() && liveArenaTokens < 24) {
-            auto spawnTokenFn = (std::shared_ptr<void> (*)(void *, int32_t))(uintptr_t)(0x10004a8b0ULL + slide);
-            int toSpawn = MIN(4, 24 - liveArenaTokens);
-            for (int ti = 0; ti < toSpawn; ++ti) {
-                int32_t tokType = ((liveArenaTokens + ti) % 2 == 0) ? 7 : 5;
-                std::shared_ptr<void> spawned = spawnTokenFn(mgr, tokType);
-                (void)spawned;
-            }
-        }
+        BOOL needSpawnToken = (!allCells.empty() && liveArenaTokens < 24);
+        int pendingTokenBudget = needSpawnToken ? MIN(3, 24 - liveArenaTokens) : 0;
 
         if (playerOwner && playerOwner->count > 0) {
             sLivePlayerTrackX = playerOwner->cx;
@@ -1535,6 +1530,20 @@ static void AgarSyncAndDriveOfflineWorld(void) {
                 }
             }
         }
+        mtxUnlock(mtx);
+
+        // Spawn tokens outside mgr+0x458 lock on a gentle throttle
+        static CFTimeInterval sLastTokenSpawnTime = 0.0;
+        if (pendingTokenBudget > 0 && (wallNow - sLastTokenSpawnTime) > 0.35) {
+            sLastTokenSpawnTime = wallNow;
+            auto spawnTokenFn = (std::shared_ptr<void> (*)(void *, int32_t))(uintptr_t)(0x10004a8b0ULL + slide);
+            for (int ti = 0; ti < pendingTokenBudget; ++ti) {
+                int32_t tokType = ((liveArenaTokens + ti) % 2 == 0) ? 7 : 5;
+                std::shared_ptr<void> spawned = spawnTokenFn(mgr, tokType);
+                (void)spawned;
+            }
+        }
+        return;
     } @catch (...) {
     }
     mtxUnlock(mtx);
@@ -2101,29 +2110,47 @@ static id HookedSoftBodyCellInit(id self,
                 AgarAttachPartyBadgeToCell(cell);
             }
         } else if (cellType == 5 || cellType == 7) {
-            // Ensure Adventure (7) & Season (5) arena tokens have crisp sprite visuals even offline
-            Ivar texIv = class_getInstanceVariable([cell class], "_skinTexture");
-            id existingTex = texIv ? object_getIvar(cell, texIv) : nil;
-            if (!existingTex) {
-                NSString *plistName = (cellType == 5) ? @"seasons.plist" : @"Adventure.plist";
-                NSString *frameName = (cellType == 5) ? @"Token_Placeholder.png" : @"10thbirthday_token.png";
-                Class sfcCls = NSClassFromString(@"CCSpriteFrameCache");
-                SEL shSfc = NSSelectorFromString(@"sharedSpriteFrameCache");
-                SEL addSfc = NSSelectorFromString(@"addSpriteFramesWithFile:");
-                if (sfcCls && [sfcCls respondsToSelector:shSfc]) {
-                    id sfc = ((id (*)(Class, SEL))objc_msgSend)(sfcCls, shSfc);
-                    if (sfc && [sfc respondsToSelector:addSfc]) {
-                        ((void (*)(id, SEL, NSString *))objc_msgSend)(sfc, addSfc, plistName);
-                    }
-                    SEL sfByName = NSSelectorFromString(@"spriteFrameByName:");
-                    id sf = [sfc respondsToSelector:sfByName] ? ((id (*)(id, SEL, NSString *))objc_msgSend)(sfc, sfByName, frameName) : nil;
-                    SEL texSel = NSSelectorFromString(@"texture");
-                    id tokTex = (sf && [sf respondsToSelector:texSel]) ? ((id (*)(id, SEL))objc_msgSend)(sf, texSel) : nil;
-                    SEL setTexSel = NSSelectorFromString(@"setSkinTexture:");
-                    if (tokTex && [cell respondsToSelector:setTexSel]) {
-                        ((void (*)(id, SEL, id))objc_msgSend)(cell, setTexSel, tokTex);
+            // Render Adventure (7) & Season (5) arena tokens via cropped CCSprite frame (safe offline without _skin / SeasonsManager)
+            @try {
+                SEL getChildTag = NSSelectorFromString(@"getChildByTag:");
+                if (![cell respondsToSelector:getChildTag] ||
+                    ((id (*)(id, SEL, NSInteger))objc_msgSend)(cell, getChildTag, 99145) == nil) {
+                    NSString *plistName = (cellType == 5) ? @"seasons.plist" : @"Adventure.plist";
+                    NSString *frameName = (cellType == 5) ? @"Token_Placeholder.png" : @"10thbirthday_token.png";
+                    Class sfcCls = NSClassFromString(@"CCSpriteFrameCache");
+                    Class spCls = NSClassFromString(@"CCSprite");
+                    SEL shSfc = NSSelectorFromString(@"sharedSpriteFrameCache");
+                    SEL addSfc = NSSelectorFromString(@"addSpriteFramesWithFile:");
+                    SEL sfSel = NSSelectorFromString(@"spriteWithSpriteFrameName:");
+                    if (sfcCls && spCls && [sfcCls respondsToSelector:shSfc] && [spCls respondsToSelector:sfSel]) {
+                        id sfc = ((id (*)(Class, SEL))objc_msgSend)(sfcCls, shSfc);
+                        if (sfc && [sfc respondsToSelector:addSfc]) {
+                            ((void (*)(id, SEL, NSString *))objc_msgSend)(sfc, addSfc, plistName);
+                        }
+                        id tokSp = ((id (*)(Class, SEL, NSString *))objc_msgSend)(spCls, sfSel, frameName);
+                        if (tokSp) {
+                            SEL csSel = NSSelectorFromString(@"contentSize");
+                            SEL scSel = NSSelectorFromString(@"setScale:");
+                            SEL tgSel = NSSelectorFromString(@"setTag:");
+                            SEL acSel = NSSelectorFromString(@"addChild:z:");
+                            if ([tokSp respondsToSelector:csSel] && [tokSp respondsToSelector:scSel]) {
+                                CGSize sz = ((CGSize (*)(id, SEL))objc_msgSend)(tokSp, csSel);
+                                if (sz.width > 1.0 && sz.height > 1.0) {
+                                    float targetDiam = 40.0f;
+                                    float fit = targetDiam / (float)fmax(sz.width, sz.height);
+                                    ((void (*)(id, SEL, float))objc_msgSend)(tokSp, scSel, fit);
+                                }
+                            }
+                            if ([tokSp respondsToSelector:tgSel]) {
+                                ((void (*)(id, SEL, NSInteger))objc_msgSend)(tokSp, tgSel, 99145);
+                            }
+                            if ([cell respondsToSelector:acSel]) {
+                                ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(cell, acSel, tokSp, 25);
+                            }
+                        }
                     }
                 }
+            } @catch (...) {
             }
         } else if (cellType == 2 && name.length == 0) {
             // For ejected mass (cellType == 2), [cellState + 0x40] may hold parentCellId (split or spawn) OR ownerId.
@@ -2167,6 +2194,30 @@ static id HookedSoftBodyCellInit(id self,
         }
     }
     return cell;
+}
+
+static void HookedMaybeSetupSeasonToken(id self, SEL _cmd) {
+    if (AgarParityConfig.shared.blockRealServers) return;
+    if (sOrigMaybeSetupSeasonToken) ((void (*)(id, SEL))sOrigMaybeSetupSeasonToken)(self, _cmd);
+}
+
+static void HookedMaybeSetupAdventureToken(id self, SEL _cmd) {
+    if (AgarParityConfig.shared.blockRealServers) return;
+    if (sOrigMaybeSetupAdventureToken) ((void (*)(id, SEL))sOrigMaybeSetupAdventureToken)(self, _cmd);
+}
+
+static void HookedSetupArenaTokenWithSkinId(id self, SEL _cmd, const std::string *skinIdPtr) {
+    if (AgarParityConfig.shared.blockRealServers) {
+        if (!self || !AgarIsSafePtr(skinIdPtr) || skinIdPtr->empty()) return;
+        Ivar skIv = class_getInstanceVariable([self class], "_skin");
+        if (skIv) {
+            void *skPtr = *((void **)((uint8_t *)(__bridge void *)self + ivar_getOffset(skIv)));
+            if (!AgarIsSafePtr(skPtr)) return; // Guard 0x1003a12d8 null deref when offline skin entry is absent
+        }
+    }
+    if (sOrigSetupArenaTokenWithSkinId) {
+        ((void (*)(id, SEL, const std::string *))sOrigSetupArenaTokenWithSkinId)(self, _cmd, skinIdPtr);
+    }
 }
 
 static void HookedSoftBodySetupColor(id self, SEL _cmd) {
@@ -3933,6 +3984,18 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             NSSelectorFromString(@"setupColor"),
                             (IMP)HookedSoftBodySetupColor,
                             &sOrigSoftBodySetupColor);
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"maybeSetupSeasonTokenSkin"),
+                            (IMP)HookedMaybeSetupSeasonToken,
+                            &sOrigMaybeSetupSeasonToken);
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"maybeSetupAdventureTokenSkin"),
+                            (IMP)HookedMaybeSetupAdventureToken,
+                            &sOrigMaybeSetupAdventureToken);
+        AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"setupArenaTokenWithSkinId:"),
+                            (IMP)HookedSetupArenaTokenWithSkinId,
+                            &sOrigSetupArenaTokenWithSkinId);
     }
 
     // 2. Camera Zoom & Axis Forwarding
