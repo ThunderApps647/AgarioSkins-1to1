@@ -1620,8 +1620,8 @@ static void HookedOfflineArenaSetupView(id self, SEL _cmd) {
     }
 }
 
-static void HookedOfflineArenaUpdate(id self, SEL _cmd, float dt) {
-    ((void (*)(id, SEL, float))sOrigOfflineArenaUpdate)(self, _cmd, dt);
+static void HookedOfflineArenaUpdate(id self, SEL _cmd, double dt) {
+    ((void (*)(id, SEL, double))sOrigOfflineArenaUpdate)(self, _cmd, dt);
     AgarSyncAndDriveOfflineWorld();
 }
 
@@ -2612,8 +2612,8 @@ static void HookedFriendTrackClosest(id self, SEL _cmd) {
     if (sOrigFriendTrackClosest) ((void (*)(id, SEL))sOrigFriendTrackClosest)(self, _cmd);
 }
 
-static void HookedFriendUpdate(id self, SEL _cmd, float dt) {
-    if (sOrigFriendUpdate) ((void (*)(id, SEL, float))sOrigFriendUpdate)(self, _cmd, dt);
+static void HookedFriendUpdate(id self, SEL _cmd, double dt) {
+    if (sOrigFriendUpdate) ((void (*)(id, SEL, double))sOrigFriendUpdate)(self, _cmd, dt);
     if (AgarParityConfig.shared.blockRealServers && AgarParityConfig.shared.offlinePartyActive) {
         AgarUpdateOfflineFriendTracker(self);
     }
@@ -2667,7 +2667,7 @@ static void HookedLeaderboardSetup(id self, SEL _cmd) {
     }
 }
 
-static void HookedLeaderboardSetPlayerFull(id self, SEL _cmd, NSUInteger idx, int pos, NSString *name, NSString *avatarUrl, BOOL showOutline, BOOL isUser) {
+static void HookedLeaderboardSetPlayerFull(id self, SEL _cmd, NSUInteger idx, id pos, NSString *name, NSString *avatarUrl, BOOL showOutline, BOOL isUser) {
     BOOL partyOutline = showOutline;
     if (AgarParityConfig.shared.blockRealServers) {
         if (AgarParityConfig.shared.offlinePartyActive) {
@@ -2678,12 +2678,12 @@ static void HookedLeaderboardSetPlayerFull(id self, SEL _cmd, NSUInteger idx, in
         if (isUser || partyOutline) showOutline = YES;
     }
     if (sOrigLbSetPlayerFull) {
-        ((void (*)(id, SEL, NSUInteger, int, NSString *, NSString *, BOOL, BOOL))sOrigLbSetPlayerFull)(
+        ((void (*)(id, SEL, NSUInteger, id, NSString *, NSString *, BOOL, BOOL))sOrigLbSetPlayerFull)(
             self, _cmd, idx, pos, name, avatarUrl, showOutline, isUser);
     }
 }
 
-static void HookedLeaderboardSetPlayerShort(id self, SEL _cmd, NSUInteger idx, int pos, NSString *name, BOOL isUser) {
+static void HookedLeaderboardSetPlayerShort(id self, SEL _cmd, NSUInteger idx, id pos, NSString *name, BOOL isUser) {
     BOOL partyOutline = NO;
     if (AgarParityConfig.shared.blockRealServers) {
         if (AgarParityConfig.shared.offlinePartyActive) {
@@ -2694,14 +2694,14 @@ static void HookedLeaderboardSetPlayerShort(id self, SEL _cmd, NSUInteger idx, i
     }
     if (AgarParityConfig.shared.offlinePartyActive && partyOutline && sOrigLbSetPlayerFull &&
         [self respondsToSelector:NSSelectorFromString(@"setPlayerAtIndex:position:name:avatarUrl:showOutline:isUser:")]) {
-        ((void (*)(id, SEL, NSUInteger, int, NSString *, NSString *, BOOL, BOOL))sOrigLbSetPlayerFull)(
+        ((void (*)(id, SEL, NSUInteger, id, NSString *, NSString *, BOOL, BOOL))sOrigLbSetPlayerFull)(
             self,
             NSSelectorFromString(@"setPlayerAtIndex:position:name:avatarUrl:showOutline:isUser:"),
             idx, pos, name, nil, YES, isUser);
         return;
     }
     if (sOrigLbSetPlayerShort) {
-        ((void (*)(id, SEL, NSUInteger, int, NSString *, BOOL))sOrigLbSetPlayerShort)(self, _cmd, idx, pos, name, isUser);
+        ((void (*)(id, SEL, NSUInteger, id, NSString *, BOOL))sOrigLbSetPlayerShort)(self, _cmd, idx, pos, name, isUser);
     }
 }
 
@@ -2725,22 +2725,26 @@ static void AgarForceHlpOutlineVisible(id self, BOOL show) {
     }
 }
 
-static void HookedHlpSetAvatar(id self, SEL _cmd, NSString *avatarUrl, BOOL showOutline) {
+static BOOL HookedHlpSetAvatar(id self, SEL _cmd, NSString *avatarUrl, BOOL showOutline) {
+    BOOL res = YES;
     if (sOrigHlpSetAvatar) {
-        ((void (*)(id, SEL, NSString *, BOOL))sOrigHlpSetAvatar)(self, _cmd, avatarUrl, showOutline);
+        res = ((BOOL (*)(id, SEL, NSString *, BOOL))sOrigHlpSetAvatar)(self, _cmd, avatarUrl, showOutline);
     }
     AgarForceHlpOutlineVisible(self, showOutline);
+    return res;
 }
 
-static void HookedHlpSetFull(id self, SEL _cmd, int pos, NSString *name, NSString *avatarUrl, BOOL showOutline, BOOL isUser) {
+static BOOL HookedHlpSetFull(id self, SEL _cmd, id pos, NSString *name, NSString *avatarUrl, BOOL showOutline, BOOL isUser) {
     if (AgarParityConfig.shared.blockRealServers && AgarParityConfig.shared.offlinePartyActive) {
         if (isUser || [name hasPrefix:@"[PARTY]"]) showOutline = YES;
     }
+    BOOL res = YES;
     if (sOrigHlpSetFull) {
-        ((void (*)(id, SEL, int, NSString *, NSString *, BOOL, BOOL))sOrigHlpSetFull)(
+        res = ((BOOL (*)(id, SEL, id, NSString *, NSString *, BOOL, BOOL))sOrigHlpSetFull)(
             self, _cmd, pos, name, avatarUrl, showOutline, isUser);
     }
     AgarForceHlpOutlineVisible(self, showOutline);
+    return res;
 }
 
 static void AgarTuneScrollViewPhysics(id sv) {
