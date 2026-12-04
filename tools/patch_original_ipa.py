@@ -410,6 +410,14 @@ def patch_offline_configs(app_dir: Path) -> None:
                                 inner[sk] = "YES"
                     else:
                         v["_value"] = "YES"
+                elif k == "featureTokensPerArenaAreaUnit":
+                    inner = v.get("_value")
+                    if isinstance(inner, dict):
+                        for sk in ("A", "B", "Control", "default"):
+                            if sk in inner:
+                                inner[sk] = 6.4e-07
+                    else:
+                        v["_value"] = 6.4e-07
                 elif k == "botRelativeSizeAdvantage":
                     v["_value"] = 1.0
                 elif k == "maxDecayRateForPlayer":
@@ -438,6 +446,12 @@ def patch_offline_configs(app_dir: Path) -> None:
                     v["_value"] = "predator"
                 elif k in ("timeToDeployBlinderBots", "timeToSpawnBots"):
                     v["_value"] = 15
+        has_ft_rate = any(isinstance(e, dict) and e.get("key", {}).get("_value") == "featureTokensPerArenaAreaUnit" for e in entries)
+        if not has_ft_rate:
+            entries.append({"key": {"_value": "featureTokensPerArenaAreaUnit"}, "value": {"_value": 6.4e-07}})
+        has_sft = any(isinstance(e, dict) and e.get("key", {}).get("_value") == "spawnFeatureTokens" for e in entries)
+        if not has_sft:
+            entries.append({"key": {"_value": "spawnFeatureTokens"}, "value": {"_value": "YES"}})
 
     def _patch_token_periods(entries: list) -> None:
         if not isinstance(entries, list) or not entries:

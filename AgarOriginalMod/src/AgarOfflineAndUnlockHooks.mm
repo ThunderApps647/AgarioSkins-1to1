@@ -489,6 +489,16 @@ static void Agar_usSetControlType(id self, SEL _cmd, int ct) {
     AgarSaveUserSettingInt(@"agar_us_controlType", ct);
 }
 
+static IMP gOrigUsInit = NULL;
+
+static id Agar_usInit(id self, SEL _cmd) {
+    id obj = gOrigUsInit ? ((id (*)(id, SEL))gOrigUsInit)(self, _cmd) : self;
+    if (obj) {
+        AgarSeedAndApplySavedUserSettings(obj);
+    }
+    return obj;
+}
+
 static void Agar_usLoadDefaultSettings(id self, SEL _cmd, BOOL overwrite) {
     if (gOrigUsLoadDefaultSettings) {
         ((void (*)(id, SEL, BOOL))gOrigUsLoadDefaultSettings)(self, _cmd, overwrite);
@@ -512,6 +522,17 @@ extern "C" void AgarEnsurePostLoginServices(void) {
             id us = ((id (*)(Class, SEL))objc_msgSend)(usCls, usSharedSel);
             if (us) {
                 AgarSeedAndApplySavedUserSettings(us);
+            }
+        }
+        SEL udSel = NSSelectorFromString(@"userData");
+        SEL settingsSel = NSSelectorFromString(@"settings");
+        if (app && [app respondsToSelector:udSel]) {
+            id ud = ((id (*)(id, SEL))objc_msgSend)(app, udSel);
+            if (ud && [ud respondsToSelector:settingsSel]) {
+                id udSettings = ((id (*)(id, SEL))objc_msgSend)(ud, settingsSel);
+                if (udSettings) {
+                    AgarSeedAndApplySavedUserSettings(udSettings);
+                }
             }
         }
         AgarSyncUserInfoFromApp();
@@ -860,10 +881,11 @@ static IMP gOrigHudSetupOfflineSolo = NULL;
 static IMP gOrigEmojiWidgetDidLoad = NULL;
 static IMP gOrigEmojiWidgetOnToggle = NULL;
 
+static IMP gOrigEmojiWidgetToggleSel = NULL;
+
 static void AgarBrightenEmojiWidgetToggle(id self) {
     if (!self) return;
     @try {
-        // Clear emoji cooldown timers so the toggle never dims
         Ivar reqTimeIv = class_getInstanceVariable([self class], "_displayEmojiRequestCooldownTime");
         if (reqTimeIv) {
             *((int32_t *)((uint8_t *)(__bridge void *)self + ivar_getOffset(reqTimeIv))) = 0;
@@ -874,7 +896,6 @@ static void AgarBrightenEmojiWidgetToggle(id self) {
         }
         Ivar cdIv = class_getInstanceVariable([self class], "_displayEmojiRequestCooldown");
         if (cdIv) {
-            // Cooldown::_cooldown int at +0x04 -> 0ms
             uint8_t *cdPtr = (uint8_t *)(__bridge void *)self + ivar_getOffset(cdIv);
             cdPtr[0] = 0;
             *((int32_t *)(cdPtr + 4)) = 0;
@@ -896,13 +917,16 @@ static void AgarBrightenEmojiWidgetToggle(id self) {
         SEL colSel = NSSelectorFromString(@"setColor:");
         SEL enSel = NSSelectorFromString(@"setIsEnabled:");
         SEL gsSel = NSSelectorFromString(@"setIsGrayscale:");
+        SEL countSel = NSSelectorFromString(@"count");
+        SEL objAtSel = NSSelectorFromString(@"objectAtIndex:");
 
         if ([self respondsToSelector:opSel]) ((void (*)(id, SEL, uint8_t))objc_msgSend)(self, opSel, 255);
         if ([self respondsToSelector:colSel]) ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(self, colSel, whiteColor);
 
         NSMutableArray *queue = [NSMutableArray arrayWithObject:self];
+        NSMutableSet *visited = [NSMutableSet setWithObject:[NSValue valueWithPointer:(__bridge void *)self]];
         NSUInteger cursor = 0;
-        while (cursor < queue.count && cursor < 64) {
+        while (cursor < queue.count && cursor < 128) {
             id node = queue[cursor++];
             if (node == selectorObj || node == areaObj || node == frameObj || node == bubbleObj) continue;
             if (node != self) {
@@ -911,12 +935,33 @@ static void AgarBrightenEmojiWidgetToggle(id self) {
                 if ([node respondsToSelector:opSel]) ((void (*)(id, SEL, uint8_t))objc_msgSend)(node, opSel, 255);
                 if ([node respondsToSelector:colSel]) ((void (*)(id, SEL, AgarCC3B))objc_msgSend)(node, colSel, whiteColor);
             }
+            for (NSString *imgProp in @[@"normalImage", @"selectedImage", @"disabledImage"]) {
+                SEL ps = NSSelectorFromString(imgProp);
+                if ([node respondsToSelector:ps]) {
+                    id imgNode = ((id (*)(id, SEL))objc_msgSend)(node, ps);
+                    if (imgNode && imgNode != selectorObj && imgNode != areaObj && imgNode != frameObj && imgNode != bubbleObj) {
+                        NSValue *ptrVal = [NSValue valueWithPointer:(__bridge void *)imgNode];
+                        if (![visited containsObject:ptrVal]) {
+                            [visited addObject:ptrVal];
+                            [queue addObject:imgNode];
+                        }
+                    }
+                }
+            }
             if ([node respondsToSelector:childrenSel]) {
                 id kids = ((id (*)(id, SEL))objc_msgSend)(node, childrenSel);
-                if ([kids isKindOfClass:[NSArray class]]) {
-                    for (id k in (NSArray *)kids) {
+                // Cocos2d [CCNode children] returns CCArray (not NSArray) — check count & objectAtIndex:
+                if (kids && [kids respondsToSelector:countSel] && [kids respondsToSelector:objAtSel]) {
+                    NSUInteger nKids = ((NSUInteger (*)(id, SEL))objc_msgSend)(kids, countSel);
+                    if (nKids > 256) nKids = 256;
+                    for (NSUInteger i = 0; i < nKids; ++i) {
+                        id k = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(kids, objAtSel, i);
                         if (k && k != selectorObj && k != areaObj && k != frameObj && k != bubbleObj) {
-                            [queue addObject:k];
+                            NSValue *ptrVal = [NSValue valueWithPointer:(__bridge void *)k];
+                            if (![visited containsObject:ptrVal]) {
+                                [visited addObject:ptrVal];
+                                [queue addObject:k];
+                            }
                         }
                     }
                 }
@@ -940,6 +985,59 @@ static void Agar_emojiWidgetOnToggle(id self, SEL _cmd) {
     AgarBrightenEmojiWidgetToggle(self);
 }
 
+static void Agar_emojiWidgetToggleSelector(id self, SEL _cmd, BOOL show) {
+    if (gOrigEmojiWidgetToggleSel) {
+        ((void (*)(id, SEL, BOOL))gOrigEmojiWidgetToggleSel)(self, _cmd, show);
+    }
+    AgarBrightenEmojiWidgetToggle(self);
+}
+
+static void AgarActivateOfflineHudWidgets(id hud) {
+    if (!hud) return;
+    SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
+    if ([hud respondsToSelector:addEmojiSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(hud, addEmojiSel);
+    }
+    SEL addCollectiblesSel = NSSelectorFromString(@"addCollectiblesCounter");
+    if ([hud respondsToSelector:addCollectiblesSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(hud, addCollectiblesSel);
+    }
+    if ([AgarParityConfig shared].offlinePartyActive) {
+        SEL addFriendTrackerSel = NSSelectorFromString(@"addFriendTrackerWidget");
+        if ([hud respondsToSelector:addFriendTrackerSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(hud, addFriendTrackerSel);
+            // Native Hud::addFriendTrackerWidget does NOT call startTracker! Find it in children CCArray & start it.
+            Class ftCls = NSClassFromString(@"FriendTrackerWidget");
+            SEL chSel = NSSelectorFromString(@"children");
+            SEL countSel = NSSelectorFromString(@"count");
+            SEL objAtSel = NSSelectorFromString(@"objectAtIndex:");
+            if (ftCls && [hud respondsToSelector:chSel]) {
+                id kids = ((id (*)(id, SEL))objc_msgSend)(hud, chSel);
+                if (kids && [kids respondsToSelector:countSel] && [kids respondsToSelector:objAtSel]) {
+                    NSUInteger n = ((NSUInteger (*)(id, SEL))objc_msgSend)(kids, countSel);
+                    for (NSUInteger i = 0; i < n && i < 64; ++i) {
+                        id k = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(kids, objAtSel, i);
+                        if ([k isKindOfClass:ftCls]) {
+                            SEL stSel = NSSelectorFromString(@"startTracker");
+                            if ([k respondsToSelector:stSel]) {
+                                ((void (*)(id, SEL))objc_msgSend)(k, stSel);
+                            }
+                            SEL visSel = NSSelectorFromString(@"setVisible:");
+                            if ([k respondsToSelector:visSel]) {
+                                ((void (*)(id, SEL, BOOL))objc_msgSend)(k, visSel, YES);
+                            }
+                            SEL opSel = NSSelectorFromString(@"setOpacity:");
+                            if ([k respondsToSelector:opSel]) {
+                                ((void (*)(id, SEL, uint8_t))objc_msgSend)(k, opSel, 255);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void Agar_hudSetupOffline(id self, SEL _cmd) {
     if ([AgarParityConfig shared].burstModeActive &&
         [self respondsToSelector:NSSelectorFromString(@"setupFreeForAllBurstHud")]) {
@@ -947,30 +1045,12 @@ static void Agar_hudSetupOffline(id self, SEL _cmd) {
     } else if (gOrigHudSetupOffline) {
         ((void (*)(id, SEL))gOrigHudSetupOffline)(self, _cmd);
     }
-    SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
-    if ([self respondsToSelector:addEmojiSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
-    }
-    if ([AgarParityConfig shared].offlinePartyActive) {
-        SEL addFriendTrackerSel = NSSelectorFromString(@"addFriendTrackerWidget");
-        if ([self respondsToSelector:addFriendTrackerSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(self, addFriendTrackerSel);
-        }
-    }
+    AgarActivateOfflineHudWidgets(self);
 }
 
 static void Agar_hudSetupOfflineSolo(id self, SEL _cmd) {
     if (gOrigHudSetupOfflineSolo) ((void (*)(id, SEL))gOrigHudSetupOfflineSolo)(self, _cmd);
-    SEL addEmojiSel = NSSelectorFromString(@"addEmojiWidget");
-    if ([self respondsToSelector:addEmojiSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(self, addEmojiSel);
-    }
-    if ([AgarParityConfig shared].offlinePartyActive) {
-        SEL addFriendTrackerSel = NSSelectorFromString(@"addFriendTrackerWidget");
-        if ([self respondsToSelector:addFriendTrackerSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(self, addFriendTrackerSel);
-        }
-    }
+    AgarActivateOfflineHudWidgets(self);
 }
 
 struct AgarEmojiInfo {
@@ -1484,6 +1564,7 @@ void AgarInstallOfflineAndUnlockHooks(void) {
 
     Class userSettingsCls = NSClassFromString(@"UserSettings");
     if (userSettingsCls) {
+        AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"init"), (IMP)Agar_usInit, &gOrigUsInit);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"maybeUpdateSettingsOnServer"), (IMP)Agar_userSettingsMaybeUpdateServer, NULL);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"unknownSkinFallbackEquip"), (IMP)Agar_noopVoid, NULL);
         AgarSwizzleInstance(userSettingsCls, NSSelectorFromString(@"showEmojiWidget"), (IMP)Agar_userSettingsShowEmoji, &gOrigUserSettingsShowEmoji);
@@ -1571,6 +1652,7 @@ void AgarInstallOfflineAndUnlockHooks(void) {
         AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"didLoadFromCCBAfterChildren"), (IMP)Agar_emojiWidgetDidLoad, &gOrigEmojiWidgetDidLoad);
         AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"setupEmojis"), (IMP)Agar_emojiWidgetSetupEmojis, &gOrigEmojiWidgetSetupEmojis);
         AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"onToggle"), (IMP)Agar_emojiWidgetOnToggle, &gOrigEmojiWidgetOnToggle);
+        AgarSwizzleInstance(emojiCls, NSSelectorFromString(@"toggleSelector:"), (IMP)Agar_emojiWidgetToggleSelector, &gOrigEmojiWidgetToggleSel);
     }
 
     Class walletCls = NSClassFromString(@"UserWallet");

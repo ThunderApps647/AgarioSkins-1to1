@@ -55,7 +55,7 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
             kKeyMacroBurst: @(25),
             kKeyMacroInterval: @(8),
             kKeyUnlockSkins: @(YES),
-            kKeyUnlockEmojis: @(YES),
+            kKeyUnlockEmojis: @(NO),
             kKeyFreeCoins: @(999999),
             kKeyFreeDNA: @(999999),
             kKeyBlockServers: @(YES),
