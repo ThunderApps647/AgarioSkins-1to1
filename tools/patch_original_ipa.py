@@ -508,6 +508,7 @@ def patch_offline_configs(app_dir: Path) -> None:
                 vs = str(row.get("visualSource", {}).get("_value", ""))
                 if pid and vs:
                     vp_map[pid] = vs
+        official_emojis_cache = Path(r"c:\Users\Hudson\Downloads\io game recovery\official_emojis_cache")
         out = [
             {"id": {"_value": "emoji_default", "_type": 0}, "order": {"_value": 0, "_type": 1}, "visualSource": {"_value": "emoji_flash_tongue.png", "_type": 0}},
             {"id": {"_value": "emoji_scared", "_type": 0}, "order": {"_value": 10, "_type": 1}, "visualSource": {"_value": "emoji_scared.png", "_type": 0}},
@@ -519,8 +520,17 @@ def patch_offline_configs(app_dir: Path) -> None:
             eid = str(row.get("id", {}).get("_value", ""))
             if not eid or eid in seen:
                 continue
-            seen.add(eid)
             vs = vp_map.get(eid, f"{eid}.png")
+            stem = vs[:-4] if vs.lower().endswith(".png") else vs
+            # Include ONLY real official emoji assets actually present in app_dir or official_emojis_cache (never placeholders)
+            has_real = (
+                (app_dir / vs).is_file()
+                or (app_dir / f"{stem}-hd.png").is_file()
+                or (official_emojis_cache.is_dir() and any((official_emojis_cache / f"{stem}{suf}.png").is_file() for suf in ("", "-hd", "-ipad", "-ipadhd")))
+            )
+            if not has_real:
+                continue
+            seen.add(eid)
             out.append({
                 "id": {"_value": eid, "_type": 0},
                 "order": {"_value": order, "_type": 1},
@@ -596,23 +606,22 @@ def patch_offline_configs(app_dir: Path) -> None:
         if isinstance(ftue, list):
             _patch_ftue_entries(ftue)
         all_free_emojis = _build_all_free_emojis(gc)
-        if len(all_free_emojis) > 2:
-            gc["Gameplay - Free Emojis"] = all_free_emojis
-            fe_slice = app_dir / "Slice_Gameplay - Free Emojis.plist"
-            if fe_slice.exists():
-                with fe_slice.open("wb") as f:
-                    plistlib.dump(_sanitize_for_plist(all_free_emojis), f, fmt=plistlib.FMT_BINARY)
-            flat_emojis = [
-                {
-                    "id": str(row.get("id", {}).get("_value", "")),
-                    "order": int(row.get("order", {}).get("_value", 0)),
-                    "visualSource": str(row.get("visualSource", {}).get("_value", "")),
-                }
-                for row in all_free_emojis
-            ]
-            with (app_dir / "AgarAllEmojis.plist").open("wb") as f:
-                plistlib.dump(flat_emojis, f, fmt=plistlib.FMT_BINARY)
-            print(f"[config] Unlocked {len(all_free_emojis)} emotes in Gameplay - Free Emojis + AgarAllEmojis.plist")
+        gc["Gameplay - Free Emojis"] = all_free_emojis
+        fe_slice = app_dir / "Slice_Gameplay - Free Emojis.plist"
+        if fe_slice.exists():
+            with fe_slice.open("wb") as f:
+                plistlib.dump(_sanitize_for_plist(all_free_emojis), f, fmt=plistlib.FMT_BINARY)
+        flat_emojis = [
+            {
+                "id": str(row.get("id", {}).get("_value", "")),
+                "order": int(row.get("order", {}).get("_value", 0)),
+                "visualSource": str(row.get("visualSource", {}).get("_value", "")),
+            }
+            for row in all_free_emojis
+        ]
+        with (app_dir / "AgarAllEmojis.plist").open("wb") as f:
+            plistlib.dump(flat_emojis, f, fmt=plistlib.FMT_BINARY)
+        print(f"[config] Available official emotes in Gameplay - Free Emojis + AgarAllEmojis.plist: {len(all_free_emojis)}")
         game_cfg.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         gc_plist = app_dir / "GameConfiguration.plist"
         with gc_plist.open("wb") as f:
@@ -631,13 +640,14 @@ def patch_offline_configs(app_dir: Path) -> None:
             for ck in ("k13_52_1", "k13_52_2", "k13_52_3", "k13_52_4", "k13_52_12"):
                 if ck in vm:
                     vm[ck] = 1
+            real_emoji_cap = max(2, len(gc.get("Gameplay - Free Emojis", [])) if isinstance(gc, dict) else 2)
             for ek in ("k13_49_1", "k13_49_2", "k13_49_3", "k13_49_4", "k13_49_12"):
-                vm[ek] = 116
+                vm[ek] = real_emoji_cap
             val_map_path.write_text(json.dumps(vm_root, separators=(",", ":")), encoding="utf-8")
             val_plist_path = app_dir / "ValueMap.plist"
             with val_plist_path.open("wb") as f:
                 plistlib.dump(_sanitize_for_plist(vm_root), f, fmt=plistlib.FMT_BINARY)
-            print("[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, baseRadius=59.16, shootCooldown=1, maxPriorityEmojis=116)")
+            print(f"[config] Patched ValueMap.json & wrote plain binary ValueMap.plist (k10_12_1=YES, baseRadius=59.16, shootCooldown=1, maxPriorityEmojis={real_emoji_cap})")
 
 
 def _parse_cell_color_rgb(raw: str) -> int | None:
@@ -775,7 +785,7 @@ def _normalize_circular_skin_png(path: Path) -> None:
         pass
 
 
-def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path) -> bool:
+def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path, prefer_lvl3: bool = False) -> bool:
     try:
         from PIL import Image, ImageDraw
         regions = []
@@ -808,11 +818,16 @@ def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path) -> b
         with Image.open(png_path) as sheet:
             sheet_rgba = sheet.convert("RGBA")
             if regions:
-                # Prefer head/body/base region if named cleanly, otherwise largest region
                 def _score(item):
                     area, name, *_ = item
                     ln = name.lower()
+                    is_lvl2_art = ln.endswith(("_2", "_02", "_3", "_03")) or "lvl2" in ln or "lvl3" in ln or "evo" in ln
+                    is_lvl1_art = ln.endswith(("_1", "_01"))
                     bonus = 3.0 if any(k in ln for k in ("head", "body", "base", "face", "skin", "core")) else 1.0
+                    if prefer_lvl3:
+                        bonus *= (8.0 if is_lvl2_art else (0.4 if is_lvl1_art else 1.0))
+                    else:
+                        bonus *= (8.0 if is_lvl1_art else (0.3 if is_lvl2_art else 1.0))
                     return area * bonus
                 _, _, (rx, ry), (rw, rh), rrot = max(regions, key=_score)
                 cw, ch = (rh, rw) if rrot else (rw, rh)
@@ -836,6 +851,48 @@ def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path) -> b
             out_img = _apply_circular_aa_mask(canvas, 256)
             out_img.save(out_path, "PNG")
             return True
+    except Exception:
+        return False
+
+
+def _extract_token_from_plist(app_dir: Path, plist_name: str, frame_name: str, out_name: str) -> bool:
+    try:
+        import re
+        from PIL import Image
+        plist_path = app_dir / plist_name
+        if not plist_path.is_file():
+            return False
+        with plist_path.open("rb") as f:
+            pl = plistlib.load(f)
+        tex_name = pl.get("metadata", {}).get("realTextureFileName") or pl.get("metadata", {}).get("textureFileName")
+        if not tex_name or not (app_dir / tex_name).is_file():
+            return False
+        fr = pl.get("frames", {}).get(frame_name)
+        if not isinstance(fr, dict):
+            return False
+        rect_s = str(fr.get("textureRect") or fr.get("frame") or "")
+        nums = [int(x) for x in re.findall(r"-?\d+", rect_s)]
+        if len(nums) < 4:
+            return False
+        rx, ry, rw, rh = nums[0], nums[1], nums[2], nums[3]
+        rotated = bool(fr.get("textureRotated") or fr.get("rotated"))
+        with Image.open(app_dir / tex_name) as sheet:
+            cw, ch = (rh, rw) if rotated else (rw, rh)
+            crop = sheet.convert("RGBA").crop((rx, ry, min(sheet.width, rx + cw), min(sheet.height, ry + ch)))
+            if rotated:
+                crop = crop.rotate(-90, expand=True)
+        bb = crop.getbbox()
+        if bb:
+            crop = crop.crop(bb)
+        side = max(crop.width, crop.height, 1)
+        canvas = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+        scale = 236.0 / float(side)
+        nw = max(1, int(round(crop.width * scale)))
+        nh = max(1, int(round(crop.height * scale)))
+        resized = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+        canvas.paste(resized, ((256 - nw) // 2, (256 - nh) // 2), resized)
+        _apply_circular_aa_mask(canvas, 256).save(app_dir / out_name, "PNG")
+        return True
     except Exception:
         return False
 
@@ -1021,9 +1078,10 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
     copied_cache = 0
     copied_zip = 0
 
-    # Copy Spine assets first & render 256x256 circular preview PNGs for every Spine stem
+    # Copy Spine assets first & render distinct Level-1/2 AND Level-3 256x256 circular preview PNGs
     spine_copied = 0
     spine_previews: dict[str, str] = {}
+    spine_lvl3_previews: dict[str, str] = {}
     if spine_cache_dir.is_dir():
         for sf in spine_cache_dir.iterdir():
             if not sf.is_file():
@@ -1039,10 +1097,16 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
             if stem in ("SkinEffects", "MysterySkins_NTF_ShineEffect"):
                 continue
             prev_name = f"{stem}_preview.png"
-            prev_dst = app_dir / prev_name
-            if _render_spine_preview(spine_cache_dir / f"{stem}.atlas", sf, prev_dst):
+            if _render_spine_preview(spine_cache_dir / f"{stem}.atlas", sf, app_dir / prev_name, prefer_lvl3=False):
                 spine_previews[stem] = prev_name
-        print(f"[spine] Bundled {spine_copied} Mystery Spine files & {len(spine_previews)} preview PNGs")
+            lvl3_name = f"{stem}_lvl3_preview.png"
+            if _render_spine_preview(spine_cache_dir / f"{stem}.atlas", sf, app_dir / lvl3_name, prefer_lvl3=True):
+                spine_lvl3_previews[stem] = lvl3_name
+        print(f"[spine] Bundled {spine_copied} Mystery Spine files & {len(spine_previews)} idle / {len(spine_lvl3_previews)} level-3 preview PNGs")
+
+    # Extract standalone 256x256 Season & Adventure token sprites from HD atlases
+    _extract_token_from_plist(app_dir, "seasons-hd.plist", "Token_Placeholder.png", "agar_token_season.png")
+    _extract_token_from_plist(app_dir, "Adventure-hd.plist", "10thbirthday_token.png", "agar_token_adventure.png")
 
     # Map productId -> spineFileName from Visual - Prod. Spine Animations
     pid_to_spine_stem: dict[str, str] = {}
@@ -1056,6 +1120,7 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
             if pid.startswith("skin_") and sfname and sfname not in ("SkinEffects", "MysterySkins_NTF_ShineEffect"):
                 pid_to_spine_stem.setdefault(pid, sfname)
 
+    lvl3_swap_map: dict[str, dict[str, str]] = {}
     eq_plist = app_dir / "Slice_Gameplay - Equippable Skins.plist"
     spine_fallback_badges = 0
     if eq_plist.exists():
@@ -1072,13 +1137,23 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
                 stem = pid_to_spine_stem.get(pid, "")
                 if stem:
                     spine_skin_map[pid] = stem
-                prev_name = spine_previews.get(stem, "")
-                if not prev_name:
-                    prev_name = f"{pid}_preview.png"
-                    _render_fallback_skin_badge(pid, app_dir / prev_name)
+                idle_prev = spine_previews.get(stem, "")
+                lvl3_prev = spine_lvl3_previews.get(stem, idle_prev)
+                if not idle_prev:
+                    idle_prev = f"{pid}_preview.png"
+                    lvl3_prev = idle_prev
+                    _render_fallback_skin_badge(pid, app_dir / idle_prev)
                     spine_fallback_badges += 1
+                prev_name = lvl3_prev if (pid.endswith("_level_3") and lvl3_prev) else idle_prev
+                if pid.endswith("_level_3") and idle_prev and lvl3_prev:
+                    lvl3_swap_map[pid] = {"idle": idle_prev, "lvl3": lvl3_prev}
                 bundled_map[pid] = prev_name
-                color_map[pid] = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(app_dir / prev_name)
+                resolved_rgb = cc_rgb if cc_rgb is not None else _compute_skin_border_rgb(app_dir / prev_name)
+                if resolved_rgb == 0x036200 or max((resolved_rgb >> 16) & 255, (resolved_rgb >> 8) & 255, resolved_rgb & 255) < 75:
+                    resolved_rgb = _compute_skin_border_rgb(app_dir / prev_name)
+                color_map[pid] = resolved_rgb
+                if isinstance(e.get("cellColor"), dict):
+                    e["cellColor"]["_value"] = f"0x{resolved_rgb:06X}00"
                 if isinstance(e.get("image"), dict):
                     e["image"]["_value"] = prev_name
                 continue
@@ -1174,25 +1249,34 @@ def bundle_local_skins(app_dir: Path, skins_dir: Path) -> None:
         plistlib.dump(color_map, f, fmt=plistlib.FMT_BINARY)
     with (app_dir / "AgarSpineSkinMap.plist").open("wb") as f:
         plistlib.dump(spine_skin_map, f, fmt=plistlib.FMT_BINARY)
+    with (app_dir / "AgarLevel3SkinMap.plist").open("wb") as f:
+        plistlib.dump(lvl3_swap_map, f, fmt=plistlib.FMT_BINARY)
     print(
         f"[skins] Bundled {copied_cache} official cache PNGs + {copied_zip} orig_zip + {spine_fallback_badges} spine badges "
-        f"-> AgarBundledSkins={len(bundled_map)}, AgarSkinColors={len(color_map)}, AgarSpineSkinMap={len(spine_skin_map)}"
+        f"-> AgarBundledSkins={len(bundled_map)}, AgarSkinColors={len(color_map)}, AgarSpineSkinMap={len(spine_skin_map)}, Level3Swaps={len(lvl3_swap_map)}"
     )
 
-    # Generate distinct multi-scale emoji PNGs for all missing Shop Emojis without touching originals
-    vp_plist = app_dir / "Slice_Visual - Products.plist"
-    if vp_plist.exists():
-        with vp_plist.open("rb") as f:
-            vp_entries = plistlib.load(f)
-        emoji_written = 0
-        for e in vp_entries:
-            pid = str(e.get("productId", {}).get("_value", ""))
-            vs = str(e.get("visualSource", {}).get("_value", ""))
-            if not pid.startswith("emoji_") or not vs.lower().endswith(".png"):
-                continue
-            stem = vs[:-4]
-            emoji_written += _render_emoji_set(stem, app_dir)
-        print(f"[emojis] Generated {emoji_written} distinct multi-scale emoji PNGs")
+    # Keep ONLY real official emoji assets actually present in official_emojis_cache or bundle (no fake fallback PNGs)
+    official_emojis_cache = Path(r"c:\Users\Hudson\Downloads\io game recovery\official_emojis_cache")
+    if official_emojis_cache.is_dir():
+        vp_plist = app_dir / "Slice_Visual - Products.plist"
+        if vp_plist.exists():
+            with vp_plist.open("rb") as f:
+                vp_entries = plistlib.load(f)
+            emoji_copied = 0
+            for e in vp_entries:
+                pid = str(e.get("productId", {}).get("_value", ""))
+                vs = str(e.get("visualSource", {}).get("_value", ""))
+                if not pid.startswith("emoji_") or not vs.lower().endswith(".png"):
+                    continue
+                stem = vs[:-4]
+                for suf in ("", "-hd", "-ipad", "-ipadhd"):
+                    src = official_emojis_cache / f"{stem}{suf}.png"
+                    dst = app_dir / f"{stem}{suf}.png"
+                    if src.is_file() and not dst.exists():
+                        shutil.copy2(src, dst)
+                        emoji_copied += 1
+            print(f"[emojis] Copied {emoji_copied} real cached emoji PNGs")
 
 
 def build_ipa(source_app: Path, dylib_path: Path, out_ipa: Path) -> None:

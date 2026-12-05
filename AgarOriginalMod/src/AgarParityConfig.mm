@@ -44,6 +44,14 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
     self = [super init];
     if (self) {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        if (![ud boolForKey:@"agar_mod_v2_defaults_migrated"]) {
+            if ([ud integerForKey:kKeyMacroBurst] == 25 && [ud integerForKey:kKeyMacroInterval] == 8) {
+                [ud setInteger:1 forKey:kKeyMacroBurst];
+                [ud setInteger:20 forKey:kKeyMacroInterval];
+            }
+            [ud setBool:NO forKey:kKeyUnlockEmojis];
+            [ud setBool:YES forKey:@"agar_mod_v2_defaults_migrated"];
+        }
         [ud registerDefaults:@{
             kKeyStartMass: @(10.0),
             kKeyBotStartMass: @(40.0),
@@ -52,8 +60,8 @@ static NSString * const kKeyPartyBotNames   = @"agar_mod_partyBotNames";
             kKeyBotCount: @(60),
             kKeyZoomMult: @(1.0),
             kKeyMacroEnabled: @(YES),
-            kKeyMacroBurst: @(25),
-            kKeyMacroInterval: @(8),
+            kKeyMacroBurst: @(1),
+            kKeyMacroInterval: @(20),
             kKeyUnlockSkins: @(YES),
             kKeyUnlockEmojis: @(NO),
             kKeyFreeCoins: @(999999),
