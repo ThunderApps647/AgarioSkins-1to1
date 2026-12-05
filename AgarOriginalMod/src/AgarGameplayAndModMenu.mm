@@ -39,6 +39,7 @@ static IMP sOrigSoftBodyCellInit = NULL;
 static IMP sOrigSoftBodySetupSkin = NULL;
 static IMP sOrigSoftBodySetupColor = NULL;
 static IMP sOrigSoftBodyDrawOutline = NULL;
+static IMP sOrigSoftBodyDrawSkinTexture = NULL;
 static IMP sOrigBaseArenaOnCellAbsorption = NULL;
 static IMP sOrigMaybeSetupSeasonToken = NULL;
 static IMP sOrigMaybeSetupAdventureToken = NULL;
@@ -52,9 +53,12 @@ static IMP sOrigCollectibleUpdateAdventure = NULL;
 static IMP sOrigSetOfflineModeSettings = NULL;
 static IMP sOrigMCScrollSetFriction = NULL;
 static IMP sOrigMCScrollSetDragForce = NULL;
+static IMP sOrigMCScrollSetTapTolerance = NULL;
 static IMP sOrigMCScrollTouchEnded = NULL;
 static IMP sOrigMCScrollTouchMoved = NULL;
 static IMP sOrigMCScrollDidLoad = NULL;
+static IMP sOrigMCScrollOnEnter = NULL;
+static IMP sOrigMCScrollRebuild = NULL;
 
 static void AgarTriggerLvl3MorphForId(uint32_t killerCellOrOwnerId);
 static void AgarTickTrackedLvl3Skins(void);
@@ -1530,9 +1534,11 @@ static void AgarSyncAndDriveOfflineWorld(void) {
             static auto fnInvoke = +[](AgarOfflineFn *selfFn) -> void {
                 if (!selfFn || !selfFn->mgrPtr || !AgarParityConfig.shared.blockRealServers) return;
                 uintptr_t simSlide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+                uint32_t liveCount = *(uint32_t *)(uintptr_t)(0x1033b24e8ULL + simSlide);
+                if (liveCount >= 24) return;
                 auto spawnTokenFn = (std::shared_ptr<void> (*)(void *, int32_t))(uintptr_t)(0x10004a8b0ULL + simSlide);
                 int n = MIN(selfFn->count, 6);
-                for (int ti = 0; ti < n; ++ti) {
+                for (int ti = 0; ti < n && (liveCount + (uint32_t)ti) < 24; ++ti) {
                     int32_t tok = ((selfFn->tokType + ti) % 2 == 0) ? 7 : 5;
                     std::shared_ptr<void> spawned = spawnTokenFn(selfFn->mgrPtr, tok);
                     (void)spawned;
@@ -1674,13 +1680,19 @@ static NSDictionary<NSString *, NSDictionary *> *AgarLevel3SkinMap(void) {
     return lmap;
 }
 
-static NSHashTable<id> *AgarTrackedLvl3Cells(void) {
-    static NSHashTable<id> *tbl = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        tbl = [NSHashTable weakObjectsHashTable];
-    });
-    return tbl;
+static void AgarForEachLiveArenaCell(void (^block)(id cell)) {
+    if (!block || !sActiveArenaView || ![NSThread isMainThread]) return;
+    @try {
+        Ivar cvIv = class_getInstanceVariable([sActiveArenaView class], "_cellViews");
+        id cellDict = cvIv ? object_getIvar(sActiveArenaView, cvIv) : nil;
+        if ([cellDict isKindOfClass:[NSDictionary class]]) {
+            NSArray *vals = [(NSDictionary *)cellDict allValues];
+            for (id cell in vals) {
+                if (cell) block(cell);
+            }
+        }
+    } @catch (...) {
+    }
 }
 
 static id AgarTextureForFilename(NSString *imgName) {
@@ -1705,12 +1717,19 @@ static id AgarTextureForFilename(NSString *imgName) {
 
 static void AgarSetCellTextureClean(id cell, id tex) {
     if (!cell || !tex) return;
+    Class cls = [cell class];
+    uint8_t *base = (uint8_t *)(__bridge void *)cell;
+    Ivar skIv = class_getInstanceVariable(cls, "_skin");
+    void *skinPtr = skIv ? *((void **)(base + ivar_getOffset(skIv))) : NULL;
+    if (!AgarIsSafePtr(skinPtr)) {
+        // Never bind _skinTexture when native _skin shared_ptr is null (0x1003a5594 dereferences _skin+0x30)
+        return;
+    }
+
     SEL tempSel = NSSelectorFromString(@"setHasTemporarySkin:");
     if ([cell respondsToSelector:tempSel]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(cell, tempSel, NO);
     }
-    Class cls = [cell class];
-    uint8_t *base = (uint8_t *)(__bridge void *)cell;
     Ivar mystIvar = class_getInstanceVariable(cls, "_hasMysterySkin");
     if (mystIvar) *(base + ivar_getOffset(mystIvar)) = 0;
     Ivar spineIvar = class_getInstanceVariable(cls, "_spineNode");
@@ -1722,22 +1741,28 @@ static void AgarSetCellTextureClean(id cell, id tex) {
     Ivar pcIvar = class_getInstanceVariable(cls, "_isPartyCell");
     if (pcIvar) savedParty = *(base + ivar_getOffset(pcIvar));
 
+    // Update native Skin::_texture at _skin+0x30 so drawSkinTextureWithVertices draws the swapped texture
+    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+    auto nativeSkinSetTex = (void (*)(void *, id))(uintptr_t)(0x10036f69cULL + slide);
+    nativeSkinSetTex(skinPtr, tex);
+
     SEL setTexSel = NSSelectorFromString(@"setSkinTexture:");
     if ([cell respondsToSelector:setTexSel]) {
         ((void (*)(id, SEL, id))objc_msgSend)(cell, setTexSel, tex);
     }
+    Ivar emptyIv = class_getInstanceVariable(cls, "_drawObjectIsEmpty");
+    if (emptyIv) *(base + ivar_getOffset(emptyIv)) = 1;
+    Ivar dirtyIv = class_getInstanceVariable(cls, "_radiusIsDirty");
+    if (dirtyIv) *(base + ivar_getOffset(dirtyIv)) = 1;
     if (pcIvar && (savedParty || [objc_getAssociatedObject(cell, "agar_cell_is_party") boolValue])) {
         *(base + ivar_getOffset(pcIvar)) = 1;
     }
 }
 
 static void AgarTriggerLvl3MorphForId(uint32_t killerCellOrOwnerId) {
-    if (killerCellOrOwnerId == 0) return;
-    CFTimeInterval now = CACurrentMediaTime();
-    CFTimeInterval until = now + 2.4;
-    NSArray *cells = AgarTrackedLvl3Cells().allObjects;
-    for (id cell in cells) {
-        if (!cell) continue;
+    if (killerCellOrOwnerId == 0 || ![NSThread isMainThread]) return;
+    CFTimeInterval until = CACurrentMediaTime() + 2.4;
+    AgarForEachLiveArenaCell(^(id cell) {
         NSNumber *cid = objc_getAssociatedObject(cell, "agar_cell_id");
         NSNumber *oid = objc_getAssociatedObject(cell, "agar_cell_owner_id");
         BOOL mineKill = (sPlayerOwnerId != 0 &&
@@ -1746,31 +1771,32 @@ static void AgarTriggerLvl3MorphForId(uint32_t killerCellOrOwnerId) {
         BOOL matchCell = (cid && cid.unsignedIntValue == killerCellOrOwnerId) ||
                          (oid && oid.unsignedIntValue == killerCellOrOwnerId) ||
                          (mineKill && oid && oid.unsignedIntValue == sPlayerOwnerId);
-        if (!matchCell) continue;
+        if (!matchCell) return;
         NSDictionary *info = objc_getAssociatedObject(cell, "agar_cell_lvl3_info");
-        if (![info isKindOfClass:[NSDictionary class]]) continue;
+        if (![info isKindOfClass:[NSDictionary class]]) return;
         objc_setAssociatedObject(cell, "agar_lvl3_morph_until", @(until), OBJC_ASSOCIATION_COPY_NONATOMIC);
         NSString *lvl3Img = info[@"lvl3"];
         if (lvl3Img.length) {
             id tex = AgarTextureForFilename(lvl3Img);
-            if (tex) AgarSetCellTextureClean(cell, tex);
+            if (tex) {
+                AgarSetCellTextureClean(cell, tex);
+                objc_setAssociatedObject(cell, "agar_lvl3_state", @"lvl3", OBJC_ASSOCIATION_COPY_NONATOMIC);
+            }
         }
-    }
+    });
 }
 
 static void AgarTickTrackedLvl3Skins(void) {
-    NSHashTable *tbl = AgarTrackedLvl3Cells();
-    if (tbl.count == 0) return;
+    if (![NSThread isMainThread]) return;
     CFTimeInterval now = CACurrentMediaTime();
-    for (id cell in tbl.allObjects) {
-        if (!cell) continue;
+    AgarForEachLiveArenaCell(^(id cell) {
         NSDictionary *info = objc_getAssociatedObject(cell, "agar_cell_lvl3_info");
-        if (![info isKindOfClass:[NSDictionary class]]) continue;
+        if (![info isKindOfClass:[NSDictionary class]]) return;
         NSNumber *untilNum = objc_getAssociatedObject(cell, "agar_lvl3_morph_until");
         BOOL wantLvl3 = (untilNum && now < untilNum.doubleValue);
         NSString *wantState = wantLvl3 ? @"lvl3" : @"idle";
         NSString *curState = objc_getAssociatedObject(cell, "agar_lvl3_state");
-        if ([curState isEqualToString:wantState]) continue;
+        if ([curState isEqualToString:wantState]) return;
         NSString *img = info[wantState];
         if (img.length) {
             id tex = AgarTextureForFilename(img);
@@ -1779,7 +1805,7 @@ static void AgarTickTrackedLvl3Skins(void) {
                 objc_setAssociatedObject(cell, "agar_lvl3_state", wantState, OBJC_ASSOCIATION_COPY_NONATOMIC);
             }
         }
-    }
+    });
 }
 
 static void AgarApplySkinOutlineColorToCell(id cell, NSString *skinId) {
@@ -2324,18 +2350,21 @@ static id HookedSoftBodyCellInit(id self,
                     ((void (*)(id, SEL, uint8_t))objc_msgSend)(cell, NSSelectorFromString(@"setOpacity:"), 255);
                 }
 
-                NSString *tokImg = (cellType == 5) ? @"agar_token_season.png" : @"agar_token_adventure.png";
-                id tokTex = AgarTextureForFilename(tokImg);
-                if (tokTex) {
-                    AgarSetCellTextureClean(cell, tokTex);
-                } else {
-                    SEL getChildTag = NSSelectorFromString(@"getChildByTag:");
-                    if (![cell respondsToSelector:getChildTag] ||
-                        ((id (*)(id, SEL, NSInteger))objc_msgSend)(cell, getChildTag, 99145) == nil) {
+                SEL getChildTag = NSSelectorFromString(@"getChildByTag:");
+                if (![cell respondsToSelector:getChildTag] ||
+                    ((id (*)(id, SEL, NSInteger))objc_msgSend)(cell, getChildTag, 99145) == nil) {
+                    NSString *tokImg = (cellType == 5) ? @"agar_token_season.png" : @"agar_token_adventure.png";
+                    id tokTex = AgarTextureForFilename(tokImg);
+                    id tokSp = nil;
+                    Class spCls = NSClassFromString(@"CCSprite");
+                    SEL wtSel = NSSelectorFromString(@"spriteWithTexture:");
+                    if (spCls && tokTex && [spCls respondsToSelector:wtSel]) {
+                        tokSp = ((id (*)(Class, SEL, id))objc_msgSend)(spCls, wtSel, tokTex);
+                    }
+                    if (!tokSp) {
                         NSString *plistName = (cellType == 5) ? @"seasons-hd.plist" : @"Adventure-hd.plist";
                         NSString *frameName = (cellType == 5) ? @"Token_Placeholder.png" : @"10thbirthday_token.png";
                         Class sfcCls = NSClassFromString(@"CCSpriteFrameCache");
-                        Class spCls = NSClassFromString(@"CCSprite");
                         SEL shSfc = NSSelectorFromString(@"sharedSpriteFrameCache");
                         SEL addSfc = NSSelectorFromString(@"addSpriteFramesWithFile:");
                         SEL sfSel = NSSelectorFromString(@"spriteWithSpriteFrameName:");
@@ -2344,26 +2373,34 @@ static id HookedSoftBodyCellInit(id self,
                             if (sfc && [sfc respondsToSelector:addSfc]) {
                                 ((void (*)(id, SEL, NSString *))objc_msgSend)(sfc, addSfc, plistName);
                             }
-                            id tokSp = ((id (*)(Class, SEL, NSString *))objc_msgSend)(spCls, sfSel, frameName);
-                            if (tokSp) {
-                                SEL csSel = NSSelectorFromString(@"contentSize");
-                                SEL scSel = NSSelectorFromString(@"setScale:");
-                                SEL tgSel = NSSelectorFromString(@"setTag:");
-                                SEL acSel = NSSelectorFromString(@"addChild:z:");
-                                if ([tokSp respondsToSelector:csSel] && [tokSp respondsToSelector:scSel]) {
-                                    CGSize sz = ((CGSize (*)(id, SEL))objc_msgSend)(tokSp, csSel);
-                                    if (sz.width > 1.0 && sz.height > 1.0) {
-                                        float fit = 44.0f / (float)fmax(sz.width, sz.height);
-                                        ((void (*)(id, SEL, float))objc_msgSend)(tokSp, scSel, fit);
-                                    }
-                                }
-                                if ([tokSp respondsToSelector:tgSel]) {
-                                    ((void (*)(id, SEL, NSInteger))objc_msgSend)(tokSp, tgSel, 99145);
-                                }
-                                if ([cell respondsToSelector:acSel]) {
-                                    ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(cell, acSel, tokSp, 25);
-                                }
+                            tokSp = ((id (*)(Class, SEL, NSString *))objc_msgSend)(spCls, sfSel, frameName);
+                        }
+                    }
+                    if (tokSp) {
+                        SEL csSel = NSSelectorFromString(@"contentSize");
+                        SEL scSel = NSSelectorFromString(@"setScale:");
+                        SEL tgSel = NSSelectorFromString(@"setTag:");
+                        SEL acSel = NSSelectorFromString(@"addChild:z:");
+                        SEL visSel = NSSelectorFromString(@"setVisible:");
+                        SEL opSel = NSSelectorFromString(@"setOpacity:");
+                        if ([tokSp respondsToSelector:csSel] && [tokSp respondsToSelector:scSel]) {
+                            CGSize sz = ((CGSize (*)(id, SEL))objc_msgSend)(tokSp, csSel);
+                            if (sz.width > 1.0 && sz.height > 1.0) {
+                                float fit = 44.0f / (float)fmax(sz.width, sz.height);
+                                ((void (*)(id, SEL, float))objc_msgSend)(tokSp, scSel, fit);
                             }
+                        }
+                        if ([tokSp respondsToSelector:visSel]) {
+                            ((void (*)(id, SEL, BOOL))objc_msgSend)(tokSp, visSel, YES);
+                        }
+                        if ([tokSp respondsToSelector:opSel]) {
+                            ((void (*)(id, SEL, uint8_t))objc_msgSend)(tokSp, opSel, 255);
+                        }
+                        if ([tokSp respondsToSelector:tgSel]) {
+                            ((void (*)(id, SEL, NSInteger))objc_msgSend)(tokSp, tgSel, 99145);
+                        }
+                        if ([cell respondsToSelector:acSel]) {
+                            ((void (*)(id, SEL, id, NSInteger))objc_msgSend)(cell, acSel, tokSp, 25);
                         }
                     }
                 }
@@ -2612,7 +2649,6 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
                 NSString *picked = lvl3Info[stateKey];
                 if (picked.length) imgName = picked;
                 objc_setAssociatedObject(self, "agar_lvl3_state", stateKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                [AgarTrackedLvl3Cells() addObject:self];
             }
         }
         if (!imgName.length) return;
@@ -2622,6 +2658,26 @@ static void HookedSoftBodySetupSkin(id self, SEL _cmd, const std::string *skinId
         AgarSetCellTextureClean(self, tex);
         AgarApplySkinOutlineColorToCell(self, sid);
     } @catch (...) {
+    }
+}
+
+static void HookedSoftBodyDrawSkinTexture(id self, SEL _cmd, const void *verts, const void *texCoords, float scale) {
+    if (self && AgarParityConfig.shared.blockRealServers) {
+        Class cls = [self class];
+        uint8_t *base = (uint8_t *)(__bridge void *)self;
+        Ivar skIv = class_getInstanceVariable(cls, "_skin");
+        void *skinPtr = skIv ? *((void **)(base + ivar_getOffset(skIv))) : NULL;
+        if (!AgarIsSafePtr(skinPtr)) {
+            SEL fillSel = NSSelectorFromString(@"drawFillingWithVertices:scale:");
+            if ([self respondsToSelector:fillSel]) {
+                ((void (*)(id, SEL, const void *, float))objc_msgSend)(self, fillSel, verts, scale);
+            }
+            return;
+        }
+    }
+    if (sOrigSoftBodyDrawSkinTexture) {
+        ((void (*)(id, SEL, const void *, const void *, float))sOrigSoftBodyDrawSkinTexture)(
+            self, _cmd, verts, texCoords, scale);
     }
 }
 
@@ -3000,6 +3056,16 @@ static void HookedMCScrollDidLoad(id self, SEL _cmd) {
     AgarTuneScrollViewPhysics(self);
 }
 
+static void HookedMCScrollOnEnter(id self, SEL _cmd) {
+    if (sOrigMCScrollOnEnter) ((void (*)(id, SEL))sOrigMCScrollOnEnter)(self, _cmd);
+    AgarTuneScrollViewPhysics(self);
+}
+
+static void HookedMCScrollRebuild(id self, SEL _cmd) {
+    if (sOrigMCScrollRebuild) ((void (*)(id, SEL))sOrigMCScrollRebuild)(self, _cmd);
+    AgarTuneScrollViewPhysics(self);
+}
+
 static void HookedMCScrollSetFriction(id self, SEL _cmd, double friction) {
     double tuned = (friction > 2.5) ? 2.2 : friction;
     if (sOrigMCScrollSetFriction) {
@@ -3011,6 +3077,13 @@ static void HookedMCScrollSetDragForce(id self, SEL _cmd, double dragForce) {
     double tuned = (dragForce < 12.0) ? 12.0 : dragForce;
     if (sOrigMCScrollSetDragForce) {
         ((void (*)(id, SEL, double))sOrigMCScrollSetDragForce)(self, _cmd, tuned);
+    }
+}
+
+static void HookedMCScrollSetTapTolerance(id self, SEL _cmd, double tapTol) {
+    double tuned = (tapTol > 2.5) ? 2.0 : tapTol;
+    if (sOrigMCScrollSetTapTolerance) {
+        ((void (*)(id, SEL, double))sOrigMCScrollSetTapTolerance)(self, _cmd, tuned);
     }
 }
 
@@ -4348,6 +4421,10 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             (IMP)HookedSoftBodyDrawOutline,
                             &sOrigSoftBodyDrawOutline);
         AgarSwizzleInstance(cellViewCls,
+                            NSSelectorFromString(@"drawSkinTextureWithVertices:texCoordinates:scale:"),
+                            (IMP)HookedSoftBodyDrawSkinTexture,
+                            &sOrigSoftBodyDrawSkinTexture);
+        AgarSwizzleInstance(cellViewCls,
                             NSSelectorFromString(@"maybeSetupSeasonTokenSkin"),
                             (IMP)HookedMaybeSetupSeasonToken,
                             &sOrigMaybeSetupSeasonToken);
@@ -4511,6 +4588,14 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             (IMP)HookedMCScrollDidLoad,
                             &sOrigMCScrollDidLoad);
         AgarSwizzleInstance(mcScrollCls,
+                            NSSelectorFromString(@"onEnter"),
+                            (IMP)HookedMCScrollOnEnter,
+                            &sOrigMCScrollOnEnter);
+        AgarSwizzleInstance(mcScrollCls,
+                            NSSelectorFromString(@"rebuild"),
+                            (IMP)HookedMCScrollRebuild,
+                            &sOrigMCScrollRebuild);
+        AgarSwizzleInstance(mcScrollCls,
                             NSSelectorFromString(@"setFriction:"),
                             (IMP)HookedMCScrollSetFriction,
                             &sOrigMCScrollSetFriction);
@@ -4518,6 +4603,10 @@ extern "C" void AgarInstallGameplayAndModMenuHooks(void) {
                             NSSelectorFromString(@"setDragForce:"),
                             (IMP)HookedMCScrollSetDragForce,
                             &sOrigMCScrollSetDragForce);
+        AgarSwizzleInstance(mcScrollCls,
+                            NSSelectorFromString(@"setTapTolerance:"),
+                            (IMP)HookedMCScrollSetTapTolerance,
+                            &sOrigMCScrollSetTapTolerance);
         AgarSwizzleInstance(mcScrollCls,
                             NSSelectorFromString(@"ccTouchMoved:withEvent:"),
                             (IMP)HookedMCScrollTouchMoved,
