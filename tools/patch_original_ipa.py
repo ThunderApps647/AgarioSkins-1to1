@@ -820,12 +820,17 @@ def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path, pref
             if regions:
                 def _score(item):
                     area, name, *_ = item
-                    ln = name.lower()
-                    is_lvl2_art = ln.endswith(("_2", "_02", "_3", "_03")) or "lvl2" in ln or "lvl3" in ln or "evo" in ln
-                    is_lvl1_art = ln.endswith(("_1", "_01"))
+                    ln = name.lower().strip()
+                    is_lvl2_art = bool(
+                        re.search(r'(?:^|[_/\-])(?:2|3|02|03|b|c|v2|f2)$|(?:[a-z_])(?:2|3|v2|f2)$', ln)
+                        or any(k in ln for k in ("lvl2", "lvl3", "evo"))
+                    )
+                    is_lvl1_art = bool(
+                        re.search(r'(?:^|[_/\-])(?:1|01|a|v1|f1)$|(?:[a-z_])(?:1|v1|f1)$', ln)
+                    ) and not is_lvl2_art
                     bonus = 3.0 if any(k in ln for k in ("head", "body", "base", "face", "skin", "core")) else 1.0
                     if prefer_lvl3:
-                        bonus *= (8.0 if is_lvl2_art else (0.4 if is_lvl1_art else 1.0))
+                        bonus *= (8.0 if is_lvl2_art else (0.3 if is_lvl1_art else 1.0))
                     else:
                         bonus *= (8.0 if is_lvl1_art else (0.3 if is_lvl2_art else 1.0))
                     return area * bonus
