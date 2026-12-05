@@ -787,6 +787,7 @@ def _normalize_circular_skin_png(path: Path) -> None:
 
 def _render_spine_preview(atlas_path: Path, png_path: Path, out_path: Path, prefer_lvl3: bool = False) -> bool:
     try:
+        import re
         from PIL import Image, ImageDraw
         regions = []
         if atlas_path.is_file():
